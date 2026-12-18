@@ -12,9 +12,9 @@ and **a viral pull**, made as **3-D animation**.
 Made for an **Indian audience** — the references, the humour, the family shapes and the setting
 are Indian, and a line that only lands for a non-Indian viewer is the wrong line.
 
-- **Speech is conversational Hinglish.** Every spoken line is natural everyday Hindi + English as people actually speak in Indian homes, written in **Roman script (Hinglish)** so pan-Indian and global audiences connect effortlessly.
-- **On-screen text (hook, moral, CTA, subtitles) is Hinglish or English ONLY (Roman script — no Devanagari).** Crisp, scannable, mobile-first phrasing; never stiff literary translation.
-- **Titles, descriptions, hashtags, and keywords MUST be Hinglish or English ONLY** — maximizes Instagram/YouTube search discovery across wider audiences.
+- **Video generation prompts (`world`, camera & action) are English ONLY.**
+- **Spoken dialogue (in scripts, `shotlist.json`, and Veo/Flow clip prompts) MUST be natural conversational Devanagari Hindi** (e.g. `"बेटा, जब तक तुम्हारा हँसता चेहरा सामने है"`). Everyday words like `"डॉक्टर"`, `"टेप"`, `"साइलेंट"` are also written phonetically in Devanagari inside spoken dialogue — Roman-script Hinglish in spoken prompts causes Veo to slur dental/retroflex stops and vowels (`तोड़`/`दर्ड`/`बेता`).
+- **Reel content & viewer-facing text (hook, moral, CTA, burned subtitles, `.srt`, titles, descriptions, hashtags, keywords) MUST be Hinglish or English ONLY (Roman script — zero Devanagari)** so pan-Indian and global audiences read and discover reels effortlessly.
 
 ---
 
@@ -73,8 +73,8 @@ this section is the taste it serves.
 
 ## 3. Narration — spoken IN the scene, never added later
 
-Dialogue belongs to the generated clip, spoken by a character on camera, in **Hindi**. Write
-the line into the scene itself.
+Dialogue belongs to the generated clip, spoken by a character on camera, in **natural Devanagari Hindi**. Write
+the line into the scene itself (while keeping all visual/camera directions in English).
 
 **Never** synthesize a voice after the fact: no TTS, no `say`, no narration track mixed in at
 assembly. If the story needs a line, someone in the scene says it. QC enforces this: a `vo/`

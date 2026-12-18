@@ -53,15 +53,14 @@ Design every reel around a **5-Beat Watch-To-The-End Engine**:
 - **Escalation, not repetition.** Send → no reply → worry → drive over → dead battery → replies flood in: that is a retention arc that pays off the opening hook at the last second.
 - The last beat is the one the whole reel was built for. Never cut, rush, or flatten it.
 
-## 3. One concrete thing that survives
+## 3. One concrete thing that survives — and never duplicates
 
 A reel is remembered by one object or fact the viewer could point at afterwards. Make it specific and
-physical: a name, a date, a count, a brand — a cloth that reads **"आरती & विक्रम – 1984"**, a jar with
-exactly **seven** unopened packets.
+physical: a name, a date, a count, a brand — white medical tape on a cracked lens, a steel tiffin, a jar with **seven** unopened packets.
 
-- **Write the visual cause of the feeling, never the feeling.** Not "वो बहुत अकेले हैं" — an untouched
-  plate of food, a chair with one cushion dented, a phone with 41 unanswered messages.
-- Abstractions do not survive: "खुशियों भरी जीतें", "प्यार", "अपनापन" are nothing to look at.
+- **One Object Rule (No Prop Duplication or Phantom Wearables):** If the story revolves around a hidden, broken, or missing personal item (spectacles, walking stick, watch, phone), keep ONLY **one** instance in frame — never place spare glasses/phones on tables or laps nearby. During any emotional discovery/realization shot showing that broken/missing item, frame **tightly on the discoverer holding the single object alone** (or explicitly specify *"bare eyes, zero glasses on face"*) so the generator cannot accidentally draw an intact pair onto the owner's face.
+- **Write the visual cause of the feeling, never the feeling.** Not "वो बहुत अकेले हैं" — an untouched plate of food, a chair with one cushion dented, a phone with 41 unanswered messages.
+- Abstractions do not survive: "pyar", "apnapan", "khushi" are nothing to look at.
 - If nothing in the script could be named after watching it, the script has no centre. Add one.
 
 ## 4. Subtext Dialogue — what people hide behind ordinary words
@@ -71,25 +70,22 @@ Do NOT have characters bluntly announce how sad or lonely they feel ("Main bahut
 Lines are spoken on camera by a character, to someone who is in the room, with a reason to say *it
 now*. That is the whole register test.
 
-- **Everyday Hinglish, short clauses, Roman script.** Write how a grandmother and her family actually talk — natural Hindi + English in clean Roman script (never Devanagari). Use short, breathless conversational phrasing (`"Are beta, bas thoda sa kaam tha..."`, `"Phone silent pe tha kya?"`).
+- **Everyday conversational Hindi in clean Devanagari script (for spoken dialogue only).** Write how a grandmother and her family actually talk — natural spoken Hindi with everyday words phonetically spelled in Devanagari (`"अरे बेटा, बस थोड़ा सा काम था..."`, `"फ़ोन साइलेंट पे था क्या?"`) so the AI video model pronounces every retroflex/dental syllable clearly. Reserve **Hinglish / English (Roman script)** strictly for viewer-facing reel content: hook card, burned subtitles, moral card, CTA, descriptions, keywords, and hashtags.
 - **Never literary or preachy.** Never an epigram, lecture, or fortune-cookie wisdom mid-story.
 - **Emotional contrast beats melodrama.** Quiet warmth paired with an unspoken sacrifice breaks hearts faster than shouting or crying.
 - **No forced loanwords.** Write natural speech real Indian families say aloud.
 - **Silence beats a bad line.** Hold an expressive 1–2s look only when the visual speaks volumes — otherwise keep dialogue rhythm alive so the story pulls forward.
 
-**The word budget is arithmetic, and it is a rule.** Spoken Hinglish runs about **2.2 words a second**
-inside a generated clip. A clip is ~10s and carries 6–9s of speech:
+**The word budget is arithmetic, and it is a rule.** Keep it punchy and strict: aim for **24–28 seconds total finished runtime** (maximum completion rate on Reels/Shorts). Spoken Hindi runs about **2.2 words a second**:
 
-| Speech in the shot | Words the line should be |
+| Beat duration | Words the line should be |
 |---|---|
-| 6s | ~13 |
-| 7s | ~15 |
-| 8s | ~18 |
-| 9s | ~20 |
+| 3.5s (hook/reaction) | 7–8 words |
+| 4.5s (story beat) | 9–11 words |
+| 5.5s (climax/reveal) | 11–13 words |
+| 6.0s (closing line) | 12–14 words |
 
-A 5-word line leaves dead air the edit cannot fix. A 40-word line cannot be said in the shot. Count
-the words. A reel that speaks everywhere needs roughly **60–85 words of dialogue in total** for
-30–40 seconds.
+Never stretch every beat to 18 words (which bloats a 5-clip reel past 35 seconds). Keep **total spoken words across the reel around 45–60 words** across 4–5 tight beats so every second pulls forward with zero sag.
 
 ## 5. The moral is earned, full-circle, and share-worthy
 

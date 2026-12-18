@@ -342,10 +342,16 @@ _SCRIPT_CRITIC = (
     "- [moral] Weak/unearned payoff — does the final spoken line + Moral fail to reframe Beat 1 "
     "into a full-circle, share-worthy emotional lump-in-the-throat?\n"
     "For each problem: QUOTE the exact line you object to and state the fix in one sharp sentence.\n"
-    "COUNT the words of every spoken line against its seconds (~2.2 words/sec in Hinglish).\n"
+    "COUNT the words of every spoken line against STORY.md (~2.2 words/sec in spoken Hindi) and keep "
+    "total spoken words around 45-60 words (~24-28s total reel runtime) — flag anything > 65 words "
+    "under [budget]/[length] so the reel stays crisp and addictive.\n"
+    "Check [concrete] for PROP CONTINUITY: if an item is broken/hidden/missing (e.g. spectacles), "
+    "ensure no scene accidentally puts an intact duplicate on the owner or table.\n"
     "Then REWRITE the script yourself returning the WHOLE corrected document (MEDIUM, LOGLINE, "
-    "VISUAL STYLE, BEATS table, MORAL, CTA) with natural conversational Hinglish in Roman script "
-    "— zero Devanagari, sharper subtext, delayed twist, and a full-circle ending that holds viewers to 100%.\n"
+    "VISUAL STYLE, BEATS table, MORAL, CTA): keep all visual descriptions in English, write all "
+    "spoken dialogue lines in natural conversational Devanagari Hindi (so the AI video generator "
+    "pronounces Hindi words cleanly without Hinglish slurring), and keep MORAL & CTA in Hinglish or "
+    "English (Roman script, zero Devanagari), with sharper subtext, delayed twist, and a full-circle ending.\n"
     "If the script already clears every bar, return it unchanged and an empty problems list."
 )
 
@@ -506,7 +512,7 @@ def _draft_script(idea: str, seconds: int = None, ref_brief: str = "") -> tuple:
     Returns (text, "route:model")."""
     system = _system(_SCRIPT_WRITER, writing=True)
     length = (f"~{seconds}-second" if seconds else
-              "cinematic video of the length the IDEA asks for — about 30 seconds if it names none")
+              "tight, high-retention 24-28 second reel (45-60 total spoken Hindi words across 5 beats)")
     ref_block = (f"\n\nREFERENCE PACING BLUEPRINT (clone this cut rhythm, energy and hook shape — "
                  f"never its topic or characters):\n{ref_brief}\n") if ref_brief else ""
     user = (
@@ -516,8 +522,9 @@ def _draft_script(idea: str, seconds: int = None, ref_brief: str = "") -> tuple:
         "never live action. Write every beat as it would look animated.\n"
         "- LOGLINE: one sentence — who wants what, and what it costs them.\n"
         "- VISUAL STYLE: palette, 3-D animation look, mood (one paragraph).\n"
-        "- BEATS: a numbered table — the visual action, the exact conversational Hinglish line "
-        "(written in Roman script) a character speaks on camera (or *silent*), and the seconds "
+        "- BEATS: a numbered table — the English visual action, the exact conversational Devanagari Hindi line "
+        "(written in Devanagari script so the video generator pronounces every word clearly — never Roman Hinglish here) "
+        "a character speaks on camera (or *silent*), and the seconds "
         "that beat runs. Build a WATCH-TO-THE-END retention arc: (1) Open Loop + False Assumption at "
         "0-5s, (2) Complication without spoiling the secret, (3) Mid-Reel Re-Hook raising stakes, "
         "(4) Gut-Punch Reversal breaking the false assumption, (5) Full-Circle Spoken Payoff. Keep "
@@ -526,7 +533,7 @@ def _draft_script(idea: str, seconds: int = None, ref_brief: str = "") -> tuple:
         "- CTA: the closing line and the brand on the last frame, kept separate from the moral "
         "(Hinglish or English ONLY).\n"
         "- CLOSING VOICEOVER (the owner's standing rule, 2026-10-22): the reel's LAST beat must "
-        "carry a line SPOKEN IN THE SCENE — a character says it to camera, in natural spoken Hinglish, "
+        "carry a line SPOKEN IN THE SCENE — a character says it to camera, in natural spoken Devanagari Hindi, "
         "and it is engaging, emotional and relatable: the thing the viewer carries away, said out loud, not "
         "just read off a card. It is spoken by someone IN the scene (never a narrator, never a "
         "recorded voice laid over the film) and it is the last thing said. Write it as its own "
@@ -600,7 +607,7 @@ _SCHEMA = """{
   "music_want": "one of exactly: bright | playful | warm | neutral | tender | mournful | sombre — where this reel's score sits on the brightness scale. A comic reel is bright; a reel about loss is mournful.",
   "aspect": "9:16",
   "clips": [
-    {"idx": 0, "prompt": "a COMPLETE text-to-video prompt for ONE ~5s shot: the action + camera move in THIS shot. It will be sent to a frontier video site as-is, with 'world' prepended and 'style' appended automatically. Name ONE gentle camera move (slow push-in / pull-back / pan / drift). Never ask the shot to show text or a caption card, or to move the camera INTO a frame or object.", "dialogue": "the conversational Hinglish line (written in Roman script, e.g. 'Dadi, yeh kya kar rahi ho?') a character SPEAKS ON CAMERA in this shot, or an empty string for a silent beat. Never Devanagari script."}
+    {"idx": 0, "prompt": "a COMPLETE English text-to-video prompt for ONE ~5s shot: the action + camera move in THIS shot. It will be sent to a frontier video site as-is, with 'world' prepended and 'style' appended automatically. Name ONE gentle camera move (slow push-in / pull-back / pan / drift). Never ask the shot to show text or a caption card, or to move the camera INTO a frame or object.", "dialogue": "the natural conversational Devanagari Hindi line (e.g. 'दादी, यह क्या कर रही हो?') a character SPEAKS ON CAMERA in this shot (write even common words like डॉक्टर/फ़ोन in Devanagari so the video generator pronounces Hindi cleanly — never Roman Hinglish here), or an empty string for a silent beat.", "subtitle": "the exact same spoken line transliterated into clean Roman-script Hinglish (e.g. 'Dadi, yeh kya kar rahi ho?') for viewer subtitles, or empty string if silent."}
   ]
 }"""
 
@@ -635,6 +642,11 @@ def build_shotlist(script: str, aspect: str = "9:16", clip_seconds: int = 5) -> 
         "reel ENDS on it. A reel that stops on the problem and never shows the resolution has "
         "lost the only thing the viewer was waiting for (a grandfather's reel ended on his "
         "reproach, with the family's answer — the script's own final beat — cut away).\n"
+        "- PROP CONTINUITY & SOLO DISCOVERY RULE: If a story involves a hidden/broken/missing wearable "
+        "or prop (like broken glasses/spectacles, a watch, or a walking stick), frame the discovery/"
+        "realization beat tightly on the DISCOVERER holding the single broken item ALONE (keep the owner "
+        "out of frame, OR explicitly write 'completely bare eyes with ZERO glasses/frames on face'). "
+        "Never describe spare or extra props sitting on tables or laps.\n"
         "- The subject's description must ALSO name what they do NOT have — end it with "
         "the negatives explicitly (e.g. 'no glasses, no hat, no jewellery') unless an "
         "accessory is deliberate and then state it in 'world'. A lock that lists only "
@@ -1071,13 +1083,13 @@ def clip_prompts(shot: dict, site: str = "") -> list:
             # Differentiate third-person voiceover narration (where characters must NOT lip-sync)
             # from direct character dialogue (where on-camera character speaks with lip-sync).
             if _is_narration(says, c):
-                says = ('spoken as warm off-camera background voiceover narration in natural Indian Hinglish. '
+                says = ('spoken as warm off-camera background voiceover narration in natural Indian Hindi. '
                         'The on-screen character does NOT speak or lip-sync; their lips remain '
                         'gently closed with a natural, subtle, thoughtful resting facial expression. '
                         'No mouth movement on camera. Spoken narration audio: ' + says)
             else:
-                says = ('the character speaks these words aloud in natural Indian Hinglish, on camera, with natural '
-                        'lip-sync — no narrator, no voiceover. They are SOUND the voice carries and '
+                says = ('the character speaks these exact Hindi words aloud on camera, with clear natural '
+                        'Hindi pronunciation and natural lip-sync — no narrator, no voiceover. They are SOUND the voice carries and '
                         'must never be written anywhere: ' + says)
         action = _no_text(_p)
         guardrails = []
@@ -1087,6 +1099,14 @@ def clip_prompts(shot: dict, site: str = "") -> list:
             guardrails.append("subtle natural tear sheen, natural wet eyes, no blue plastic tear drops")
         if re.search(r'\b(tablet|screen|phone|display)\b', _p, re.IGNORECASE):
             guardrails.append("textured retro display screen, soft glowing UI, no blank white glare rectangle")
+        if re.search(r'\b(glasses|spectacles|chashma|eyewear|frames?)\b', _p, re.IGNORECASE):
+            guardrails.append(
+                "only ONE single pair of spectacles in the entire scene, no extra spare glasses on tables, laps, or backgrounds; keep identical frame color, shape, and thickness across shots"
+            )
+        if re.search(r'\b(no glasses|without glasses|bare eyes|hides his spectacles|slips his spectacles|takes off)\b', _p, re.IGNORECASE):
+            guardrails.append("character's eyes are completely bare with ZERO glasses or wire rims on their face")
+        if re.search(r'\b(tiffin|stick|cane|lathi|notebook|letter)\b', _p, re.IGNORECASE):
+            guardrails.append("single focal prop only, no duplicated object in background")
         if guardrails:
             action = f"{action} ({', '.join(guardrails)}.)"
         if veo:
@@ -1190,7 +1210,33 @@ def validate_plan(shot: dict, prompts: list = None) -> dict:
     if len(clips) >= 4 and len(speaking) < 3:
         warn.append(f"dialogue-density: only {len(speaking)}/{len(clips)} clips speak (need >= 3 for emotional retention)")
     if len(clips) >= 4 and total_dlg_words < 35:
-        warn.append(f"dialogue-density: only {total_dlg_words} spoken words (aim for 45-85 Hindi words)")
+        warn.append(f"dialogue-density: only {total_dlg_words} spoken words (aim for 45-60 Hindi words)")
+    if len(clips) >= 4 and total_dlg_words > 60:
+        warn.append(f"pacing-bloat: {total_dlg_words} spoken words across {len(clips)} clips will push reel past ~28-30s (trim to 45-60 words per STORY.md)")
+    for c in clips:
+        _dlg_txt = (c.get("dialogue") or "").strip()
+        if _dlg_txt and re.search(r"[A-Za-z]{2,}", _dlg_txt) and not re.search(r"[\u0900-\u097f]", _dlg_txt):
+            warn.append(
+                f"clip {c.get('idx')}: spoken-dialogue-devanagari — dialogue uses Roman Hinglish instead of Devanagari Hindi; write spoken lines in Devanagari so Veo pronounces Hindi cleanly (reserve Hinglish/English for cards, subtitles & publishing)"
+            )
+    wearable_clips = []
+    for c in clips:
+        cp = (c.get("prompt") or "").lower()
+        has_wearable = any(g in cp for g in ("glasses", "spectacles", "chashma", "eyewear"))
+        if has_wearable:
+            wearable_clips.append((c.get("idx"), cp))
+        if any(k in cp for k in ("taped", "broken", "cracked")) and has_wearable:
+            if "babuji" in cp or "dadaji" in cp or "grandfather" in cp or "owner" in cp:
+                if not any(n in cp for n in ("no glasses", "without glasses", "bare eyes", "zero glasses")):
+                    warn.append(f"clip {c.get('idx')}: broken glasses + wearer in same frame without explicit bare-eyes lock risks phantom eyewear leak")
+        if has_wearable and any(h in cp for h in ("hides", "hide", "missing", "takes off", "without glasses")):
+            if not any(s in cp for s in ("one pair", "single pair", "no spare", "only one")):
+                warn.append(f"clip {c.get('idx')}: missing/hidden eyewear requires explicit single-object lock (no spare glasses on tables/laps)")
+    if len(wearable_clips) >= 2:
+        frame_tokens = ("tortoiseshell", "wire-rim", "wire rim", "metal frame", "round frame", "horn-rimmed", "thick brown", "thin black", "black-rimmed")
+        if any(any(act in cp for act in ("new glasses", "puts on", "hands him", "hands her", "wearing")) for _, cp in wearable_clips):
+            if not any(any(ft in cp for ft in frame_tokens) for _, cp in wearable_clips):
+                warn.append("prop-continuity: multiple scenes put on/wear glasses without locking exact frame color/thickness (risk of wire-vs-tortoiseshell morph)")
     silent_run = 0
     for c in clips:
         silent_run = 0 if (c.get("dialogue") or "").strip() else (silent_run + 1)
@@ -2550,6 +2596,40 @@ if __name__ == "__main__":
         vd_res = validate_plan(vd_plan)
         assert any("dialogue-density" in w for w in vd_res["warn"]), \
             f"expected dialogue-density warning on mostly silent plan, got {vd_res}"
+        prop_plan = {
+            "title": "Broken Glasses Test",
+            "world": "Warm home, Babuji in cream kurta.",
+            "style": "3-D animation",
+            "clips": [
+                {"idx": 0, "prompt": "Medium shot Babuji hides his spectacles.", "dialogue": "Yeh lo ji."},
+                {"idx": 1, "prompt": "Wide shot Babuji squinting at strip.", "dialogue": "Sab theek hai."},
+                {"idx": 2, "prompt": "Close-up Meera holds broken taped glasses.", "dialogue": "Yeh kya hua?"},
+                {"idx": 3, "prompt": "Close-up Meera shows Babuji his broken taped glasses.", "dialogue": "Aapne bataya kyun nahi?"},
+            ],
+        }
+        pr_res = validate_plan(prop_plan)
+        assert any("bare-eyes lock" in w for w in pr_res["warn"]), f"expected bare-eyes continuity warning, got {pr_res}"
+        morph_plan = {
+            "world": "Warm home", "style": "3-D animation",
+            "clips": [
+                {"idx": 0, "prompt": "Medium shot Babuji hides his glasses.", "dialogue": "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen."},
+                {"idx": 1, "prompt": "Wide shot Meera puts on new glasses for him.", "dialogue": "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen."},
+                {"idx": 2, "prompt": "Close-up Babuji wearing glasses.", "dialogue": "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen."},
+                {"idx": 3, "prompt": "Medium shot warm smile.", "dialogue": "One two three four five six seven eight nine ten eleven twelve thirteen fourteen."},
+            ],
+        }
+        mp_res = validate_plan(morph_plan)
+        assert any("prop-continuity" in w for w in mp_res["warn"]), f"expected prop-continuity warning: {mp_res}"
+        assert any("pacing-bloat" in w for w in mp_res["warn"]), f"expected >60 words bloat warning: {mp_res}"
+        assert any("spoken-dialogue-devanagari" in w for w in mp_res["warn"]), f"expected Devanagari speech warning: {mp_res}"
+        assert not any("spoken-dialogue-devanagari" in w for w in vd_res["warn"]), f"Devanagari speech must not trigger warning: {vd_res}"
+        prop_prompts = clip_prompts(prop_plan, "flow")
+        assert "only ONE single pair of spectacles" in prop_prompts[2], "expected anti-duplicate prop guardrail"
+        assert "ZERO glasses or wire rims" in clip_prompts({
+            "world": "Warm room", "style": "3-D animation",
+            "clips": [{"idx": 0, "prompt": "Close-up Babuji with bare eyes", "dialogue": "Hi"}]
+        }, "flow")[0]
+        print("OK: prop-exclusivity, bare-eyes wearable guardrails, and dialogue pacing verified")
         print("OK: the script is written, judged against STORY.md, rewritten, and finished — and a "
               "critic that is down costs the reel nothing")
         raise SystemExit(0)

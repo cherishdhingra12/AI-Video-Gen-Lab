@@ -345,7 +345,10 @@ def _clip_paths(reel, limit=6):
     """The reel's SOURCE clips, in reel order. Source clips, not the final cut: no caption card is
     overlaid, so a face and a render can be compared as generated. Empty once a published reel
     has been swept — nothing to inspect."""
-    return sorted(glob.glob(os.path.join(_CLIPS_ROOT, reel.name, "clip_*.mp4")))[:limit]
+    found = sorted(glob.glob(os.path.join(_CLIPS_ROOT, reel.name, "clip_*.mp4")))
+    if not found:
+        found = sorted(glob.glob(os.path.join(reel.dir, "clips", "clip_*.mp4")))
+    return found[:limit]
 
 
 def _clip_frames(reel, frac=0.5, limit=6):
@@ -692,6 +695,71 @@ def check_pacing(reel):
         if 0 < d < 1.5:
             probs.append(f"{os.path.basename(c)} is only {d:.1f}s — too brief to register "
                          "(a truncated generation?)")
+    sub_p = os.path.join(reel.dir, "sub_intervals.json")
+    if os.path.exists(sub_p):
+        try:
+            subs = json.load(open(sub_p, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            subs = []
+        if isinstance(subs, list) and subs:
+            try:
+                s0 = float(subs[0]["start"])
+                if s0 > 2.0:
+                    probs.append(f"slow vocal hook: first spoken word lands at {s0:.2f}s "
+                                 "(>2.0s triggers instant feed swipe-away)")
+            except (KeyError, TypeError, ValueError):
+                pass
+            for idx in range(len(subs) - 1):
+                try:
+                    e1 = float(subs[idx]["end"])
+                    s2 = float(subs[idx + 1]["start"])
+                    if e1 > s2 + 0.005:
+                        probs.append(f"subtitle overlap: cue {idx + 1} ({e1:.2f}s) collides with "
+                                     f"cue {idx + 2} ({s2:.2f}s)")
+                        break
+                except (KeyError, TypeError, ValueError):
+                    continue
+    return probs[:4]
+
+
+def check_viral_readiness(reel):
+    """Advisory retention audit against STORY.md targets: hook latency, 24-28s pacing, and word budget."""
+    if not reel.final:
+        return []
+    probs = []
+    total = _duration(reel.final)
+    clips = _clip_paths(reel, limit=10)
+    if 0 < len(clips) <= 5 and total > 30.0:
+        probs.append(f"viral pacing bloat: {total:.1f}s runtime exceeds 24-28s Shorts/Reels sweet spot")
+    sub_p = os.path.join(reel.dir, "sub_intervals.json")
+    if os.path.exists(sub_p):
+        try:
+            subs = json.load(open(sub_p, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            subs = []
+        if isinstance(subs, list) and subs:
+            try:
+                s0 = float(subs[0]["start"])
+                if 1.2 < s0 <= 2.0:
+                    probs.append(f"viral hook lag: first spoken line starts at {s0:.2f}s (target <=1.2s)")
+            except (KeyError, TypeError, ValueError):
+                pass
+            words = sum(len(str(s.get("text") or "").split()) for s in subs)
+            if words > 60:
+                probs.append(f"viral word budget: {words} spoken words exceeds 45-60 word target")
+    shot_p = os.path.join(reel.dir, "shotlist.json")
+    if os.path.exists(shot_p):
+        try:
+            sh = json.load(open(shot_p, encoding="utf-8"))
+            roman_clips = [c.get("idx") for c in (sh.get("clips") or [])
+                           if (c.get("dialogue") or "").strip()
+                           and re.search(r"[A-Za-z]{2,}", c["dialogue"])
+                           and not re.search(r"[\u0900-\u097f]", c["dialogue"])]
+            if roman_clips:
+                probs.append("spoken-dialogue-devanagari: shotlist dialogue uses Roman Hinglish "
+                             f"(clips {roman_clips}) instead of Devanagari Hindi for Veo pronunciation clarity")
+        except Exception:  # noqa: BLE001
+            pass
     return probs[:4]
 
 
@@ -992,6 +1060,7 @@ CHECKS = {"playable": check_playable, "caption-safe-area": check_caption_safe_ar
           "no-synth-voiceover": check_no_synth_voiceover,
           "style-uniform": check_style_uniform,
           "character-consistency": check_character_consistency, "pacing": check_pacing,
+          "viral-readiness": check_viral_readiness,
           "score-present": check_score_present}
 
 
@@ -1144,9 +1213,11 @@ LESSONS = [
              "2026-10-19, blocked on its own mandated 'Flashback: Young Dadaji' beat and queued "
              "4 of its 5 clips for re-shoot"),
     dict(slug="pacing", check_id="pacing", severity="publish-gate",
-         title="The reel's rhythm is usable — no shot too brief to register, no unfeedable length",
-         why="a truncated generation or a 3-minute reel is broken whatever its content; mixed "
-             "shot lengths and long hero holds are deliberate and are NOT flagged"),
+         title="The reel's rhythm is usable — no shot too brief to register, no unfeedable length, no overlapping subtitles or >2s dead opening",
+         why="a truncated generation, overlapping subtitle cues, a >2s unvoiced opener, or a 3-minute reel breaks retention immediately"),
+    dict(slug="viral-readiness", check_id="viral-readiness", severity="warn",
+         title="Keep finished Shorts/Reels under ~30s with <=60 spoken words and <=1.2s vocal hook latency",
+         why="babuji-ka-naya-nazar ran 34.41s with 66 words and a 2.58s silent opener; automated readiness alerts surface retention risks directly in QC and brain.py report"),
     dict(slug="style-consistency", tier="judgment", severity="block",
          title="No photoreal<->animated drift; one art-style anchor bound to every character",
          why="style misdirection is AI video's #1 flaw"),
@@ -1339,6 +1410,7 @@ def run(project_dir, st=None):
     st.record_qc(reel.name, verdict)
     if eye:
         _eye_artifacts(reel, eye)
+    vision.unload_local()
     if own:
         st.close()
     return verdict
@@ -2020,6 +2092,32 @@ if __name__ == "__main__":
             _v12 = run(d12, st)
             assert not any("[reel-folder]" in g for g in _v12["gate"]), \
                 f"a hand-build must not be gated on a folder contract it predates: {_v12['gate']}"
+
+            # viral-readiness + slow-hook + subtitle-overlap detection
+            d13 = tempfile.mkdtemp()
+            _cd13 = os.path.join(_CLIPS_ROOT, os.path.basename(d13))
+            os.makedirs(_cd13)
+            for _i in range(4):
+                subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=s=720x1280:d=8",
+                                "-f", "lavfi", "-i", "sine=frequency=440:d=8", "-pix_fmt", "yuv420p",
+                                "-shortest", os.path.join(_cd13, f"clip_{_i:03d}.mp4")],
+                               check=True, capture_output=True)
+            subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=s=720x1280:d=32",
+                            "-f", "lavfi", "-i", "sine=frequency=440:d=32,volume=0.25",
+                            "-pix_fmt", "yuv420p", "-shortest", os.path.join(d13, "final_veo.mp4")],
+                           check=True, capture_output=True)
+            json.dump([{"start": 2.4, "end": 4.2, "text": "slow hook cue " * 14},
+                       {"start": 4.1, "end": 6.0, "text": "overlapping cue " * 14}],
+                      open(os.path.join(d13, "sub_intervals.json"), "w"))
+            json.dump({"clips": [{"idx": 0, "dialogue": "Babuji aapka chashma kahan gaya?"}]},
+                      open(os.path.join(d13, "shotlist.json"), "w"))
+            _p13 = check_pacing(Reel(d13))
+            assert any("slow vocal hook" in x for x in _p13), f"expected slow vocal hook in {_p13}"
+            assert any("subtitle overlap" in x for x in _p13), f"expected subtitle overlap in {_p13}"
+            _vr13 = check_viral_readiness(Reel(d13))
+            assert any("viral pacing bloat" in x for x in _vr13), f"expected bloat alert in {_vr13}"
+            assert any("viral word budget" in x for x in _vr13), f"expected word budget alert in {_vr13}"
+            assert any("spoken-dialogue-devanagari" in x for x in _vr13), f"expected Devanagari dialogue alert in {_vr13}"
         finally:
             vision.review_frame = _orig_review
             vision.medium_of = _orig_medium

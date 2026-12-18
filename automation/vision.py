@@ -56,6 +56,11 @@ _FALLBACK_VISION = [
     "gemini-2.5-flash-lite", "qwen/qwen3.8-27b", "Qwen2.5-VL-72B-Instruct",
     "meta/llama-3.2-90b-vision-instruct", "command-a-vision-07-2025", "glm-4.6v-flash",
 ]
+LOCAL_VISION = ENV.get("LOCAL_VISION", "1") != "0"
+LOCAL_VISION_MODEL = ENV.get("LOCAL_VISION_MODEL", "mlx-community/Qwen2.5-VL-3B-Instruct-4bit")
+LOCAL_VISION_ONLY = ENV.get("LOCAL_VISION_ONLY", "0") == "1"
+_MLX_STATE = {"model": None, "processor": None, "id": None}
+
 _TRANSIENT = (429, 503)                 # throttle / high-demand -> worth a short retry, not a give-up
 
 
@@ -100,18 +105,32 @@ def _models_for(url):
     return ["auto"]                                 # nothing pinned: let the router choose
 
 
+def _is_irregular_router(url: str) -> bool:
+    u = (url or "").lower()
+    return any(tok in u for tok in ("localhost:3001", "127.0.0.1:3001", "localhost:20128",
+                                    "127.0.0.1:20128", "omniroute", "freellmapi"))
+
+
 def _endpoints():
-    """Ordered (url, key) vision gateways to try. VISION_* first (primary), then OmniRoute,
-    FreeLLMAPI, and Gemini as a quality fallback. De-duped so a repeat URL isn't tried twice."""
+    """Ordered (url, key) vision gateways: Direct Gemini (plus any explicit non-router VISION_URL).
+    Irregular routers (OmniRoute / FreeLLMAPI) are excluded unless VISION_ALLOW_ROUTERS=1."""
+    allow_routers = ENV.get("VISION_ALLOW_ROUTERS") == "1"
     seen, out = set(), []
-    for u, k in ((ENV.get("VISION_URL"), ENV.get("VISION_KEY")),
-                 (ENV.get("OMNIROUTE_URL"), ENV.get("OMNIROUTE_KEY")),
-                 (ENV.get("FREELLMAPI_URL"), ENV.get("FREELLMAPI_KEY")),
-                 (ENV.get("GEMINI_URL"), ENV.get("GEMINI_KEY"))):
-        if u and u not in seen:
-            seen.add(u)
-            out.append((u, k or ""))
-    return out or [("http://localhost:3001/v1", "")]
+    candidates = [(ENV.get("VISION_URL"), ENV.get("VISION_KEY")),
+                  (ENV.get("GEMINI_URL"), ENV.get("GEMINI_KEY"))]
+    if allow_routers:
+        candidates.extend([(ENV.get("OMNIROUTE_URL"), ENV.get("OMNIROUTE_KEY")),
+                           (ENV.get("FREELLMAPI_URL"), ENV.get("FREELLMAPI_KEY"))])
+    for u, k in candidates:
+        if not u or u in seen:
+            continue
+        if not allow_routers and _is_irregular_router(u):
+            continue
+        if "generativelanguage" in u.lower() and not (k or "").strip():
+            continue
+        seen.add(u)
+        out.append((u, k or ""))
+    return out
 
 
 # what read_state may return — a closed vocabulary the runner can branch on
@@ -142,7 +161,7 @@ def _post(url: str, key: str, model: str, png: bytes, prompt: str, max_tokens: i
     req = urllib.request.Request(
         url.rstrip("/") + "/chat/completions", data=body,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=15) as r:
         d = json.load(r)
     txt = (d.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
     return txt, (d.get("model") or model)
@@ -198,15 +217,127 @@ def _sees(url: str, key: str, model: str) -> bool:
     return _SEES[k]
 
 
-def _ask(png: bytes, prompt: str, max_tokens: int = 600, patience: int = 2) -> str:
-    """Ask a vision model, failing over across gateways and routes. On a transient throttle /
-    high-demand code (429/503), retry the whole sweep a few times with backoff — so a momentary
-    spike doesn't blind the self-heal. Fail-open: callers treat a raise as 'unknown'.
+def unload_local():
+    """Release on-device M3 MLX-VLM weights & Metal cache so Whisper/Flow keep full RAM."""
+    had = _MLX_STATE["model"] is not None
+    _MLX_STATE["model"] = None
+    _MLX_STATE["processor"] = None
+    _MLX_STATE["id"] = None
+    if had:
+        import gc
+        gc.collect()
+        try:
+            import mlx.core as mx
+            mx.clear_cache()
+        except Exception:
+            pass
 
-    A route the LAST call found walled is skipped, not re-discovered: the 90s timeout and the
-    sweep backoff make a dead gateway the most expensive thing in the run, and the craft gate
-    makes dozens of vision calls per reel (routerhealth). If everything is cooling, everything is
-    tried anyway — a memory of failure must never be the reason a check cannot run."""
+
+def _visionkit(mode: str, frames: list) -> list:
+    """Run Apple Vision CLI (features / hands) offline on PNG byte frames."""
+    if not frames:
+        return []
+    import caption
+    import subprocess
+    import tempfile
+    binp = caption._ensure_bin()
+    if not binp:
+        return []
+    d = tempfile.mkdtemp()
+    paths = []
+    for i, b in enumerate(frames):
+        p = os.path.join(d, f"v{i}.png")
+        with open(p, "wb") as f:
+            f.write(b)
+        paths.append(p)
+    try:
+        r = subprocess.run([binp, mode, *paths], capture_output=True, text=True, timeout=60)
+        return r.stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def feature_distances(frames: list) -> list:
+    """Apple Vision VNGenerateImageFeaturePrintRequest distances relative to frame 0."""
+    out = []
+    for ln in _visionkit("features", frames):
+        _, _, val = ln.partition("\t")
+        try:
+            out.append(float(val.strip()))
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def hand_counts(frames: list) -> list:
+    """Apple Vision VNDetectHumanHandPoseRequest detected hand joint counts per frame."""
+    out = []
+    for ln in _visionkit("hands", frames):
+        _, _, val = ln.partition("\t")
+        if val.strip() in ("", "NONE", "ERR"):
+            out.append([])
+        else:
+            out.append([int(x.split(":")[1]) for x in val.split("|") if "hand:" in x])
+    return out
+
+
+def _ask_mlx(png: bytes, prompt: str, max_tokens: int = 500) -> str:
+    """Run Vision-Language inference locally on Apple Silicon (M3) via mlx-vlm."""
+    import io
+    from PIL import Image
+    from mlx_vlm import load, generate
+    from mlx_vlm.prompt_utils import apply_chat_template
+
+    mid = LOCAL_VISION_MODEL
+    if _MLX_STATE["model"] is None or _MLX_STATE["id"] != mid:
+        unload_local()
+        model, processor = load(mid)
+        _MLX_STATE["model"] = model
+        _MLX_STATE["processor"] = processor
+        _MLX_STATE["id"] = mid
+    model, processor = _MLX_STATE["model"], _MLX_STATE["processor"]
+    img = Image.open(io.BytesIO(png)).convert("RGB")
+    img.thumbnail((512, 512))
+    formatted = apply_chat_template(processor, model.config, prompt, num_images=1)
+    res = generate(model, processor, formatted, [img],
+                   max_tokens=min(int(max_tokens), 512), temp=0.0, verbose=False)
+    txt = (getattr(res, "text", None) or str(res) or "").strip()
+    if not txt:
+        raise RuntimeError("local mlx-vlm returned empty output")
+    ANSWERED.append({"url": "local://mlx", "asked": mid, "model": f"mlx:{mid.split('/')[-1]}"})
+    return txt
+
+
+def _ask(png: bytes, prompt: str, max_tokens: int = 600, patience: int = 1,
+         prefer_remote: bool = False) -> str:
+    """Vision router: Apple M3 MLX-VLM <-> Direct Gemini API (zero OmniRoute / FreeLLMAPI)."""
+    order = []
+    if prefer_remote and not LOCAL_VISION_ONLY and _endpoints():
+        order.append("remote")
+    if LOCAL_VISION:
+        order.append("mlx")
+    if not prefer_remote and not LOCAL_VISION_ONLY and _endpoints():
+        order.append("remote")
+    if not order:
+        order = ["remote"]
+    last = None
+    for backend in order:
+        if backend == "mlx":
+            try:
+                return _ask_mlx(png, prompt, max_tokens)
+            except Exception as e:
+                last = e
+                continue
+        try:
+            return _ask_remote(png, prompt, max_tokens, patience=patience)
+        except Exception as e:
+            last = e
+            continue
+    raise last or RuntimeError("no vision backend answered")
+
+
+def _ask_remote(png: bytes, prompt: str, max_tokens: int = 600, patience: int = 1) -> str:
+    """Ask Direct Gemini vision API with bounded retry/cooldown."""
     last = None
     for sweep in range(patience + 1):
         transient = False
@@ -298,7 +429,8 @@ def review_frame(png: bytes) -> list:
         "flaw. Report ONLY clear, high-confidence defects a human would call wrong. Look "
         "specifically for:\n"
         "- two people's bodies MERGING / clipping / passing THROUGH each other (not a normal hug/touch)\n"
-        "- extra, missing, or malformed limbs / hands / fingers; a duplicated object (e.g. two canes)\n"
+        "- extra, missing, or malformed limbs / hands / fingers; a duplicated personal prop (e.g. "
+        "two canes, or a spare pair of glasses left on a table or lap while another pair is worn/held)\n"
         "- a badly warped or distorted face\n"
         "- BAKED-IN TEXT that is garbled, misspelled, or meaningless (any on-image lettering that is "
         "not clean real words)\n"
@@ -312,7 +444,7 @@ def review_frame(png: bytes) -> list:
         '"short specific phrase" itself).' 
     )
     try:
-        d = _json_from(_ask(png, prompt, max_tokens=1200))   # headroom for a 'thinking' model's JSON
+        d = _json_from(_ask(png, prompt, max_tokens=1200, prefer_remote=True))   # Direct Gemini -> MLX fallback
     except Exception:
         return None                         # gateway failure -> caller knows the frame was NOT reviewed
     out = d.get("defects") if isinstance(d.get("defects"), list) else []
@@ -335,7 +467,8 @@ def compare_character(png: bytes, allow_age_change=False):
         "This image is a contact sheet: several panels, each a frame from a DIFFERENT scene of "
         "the same short film. The film has one recurring main character. Decide whether that "
         "character is the SAME PERSON in every panel — same face shape, same age, same hair, "
-        "same skin tone, same distinctive features (glasses, beard, jewellery).\n"
+        "same skin tone, same distinctive features (glasses, beard, jewellery), and consistent prop "
+        "frames when worn across panels (e.g. not thin wire glasses in one shot and thick tortoiseshell in the next).\n"
         "Clothing and lighting may legitimately change between scenes; that is NOT an "
         "inconsistency, and neither is a change of pose or camera angle.\n"
         "The film may be 3-D animation: judge against that look, and never report 'this is "
@@ -353,7 +486,7 @@ def compare_character(png: bytes, allow_age_change=False):
             "(shape, features, hair, skin tone) and reply same=true when age is the only thing "
             "that differs.")
     try:
-        d = _json_from(_ask(png, prompt, max_tokens=600))
+        d = _json_from(_ask(png, prompt, max_tokens=600, prefer_remote=True))
     except Exception:
         return None
     if not isinstance(d.get("same"), bool):
@@ -425,7 +558,8 @@ def medium_of(png: bytes):
         "Judge ONLY what the image itself shows. medium must be exactly ONE word that you "
         "choose from this set: photoreal / 3d / 2d / mixed. Use photoreal for real footage "
         "with real skin and a real lens; 3d for CG animation like a Pixar feature; 2d for a "
-        "flat cartoon; mixed if the frame itself contains both. Return STRICT JSON as "
+        "flat cartoon; mixed if the frame itself contains both. Ignore any overlaid white caption or "
+        "subtitle text and judge ONLY the characters' volumetric 3-D shading and depth. Return STRICT JSON as "
         '{"medium": "<your one word>"}. Fill it with your own observation of this image — '
         "never copy these instructions back as the value."
     )
@@ -946,6 +1080,8 @@ if __name__ == "__main__":
         import urllib.error
         import routerhealth as _rh
         _o_open, _o_ends, _o_models = urllib.request.urlopen, _endpoints, _models_for
+        _o_local = LOCAL_VISION
+        globals()["LOCAL_VISION"] = False
         hits = []
 
         def _reply(model, prompt, blind=False):
@@ -1120,9 +1256,35 @@ if __name__ == "__main__":
             hits.clear(), _SEES.clear()
             assert _ask(b"x", "hi", patience=0) == "{}", "a 404 on the probe is not blindness"
             assert _SEES == {("http://t/v1", "probe-404"): True}, _SEES
+            # Verify irregular routers (OmniRoute / FreeLLMAPI) are filtered out of vision._endpoints().
+            _o_env = dict(ENV)
+            try:
+                globals()["_endpoints"] = _o_ends
+                ENV.update({
+                    "VISION_URL": "http://localhost:3001/v1",
+                    "OMNIROUTE_URL": "http://localhost:20128/v1",
+                    "FREELLMAPI_URL": "http://localhost:3001/v1",
+                    "GEMINI_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "GEMINI_KEY": "k-test",
+                })
+                _eps = [u for u, _ in _endpoints()]
+                assert all("3001" not in u and "20128" not in u for u in _eps), _eps
+                assert any("generativelanguage" in u for u in _eps), _eps
+            finally:
+                ENV.clear()
+                ENV.update(_o_env)
+            # Apple Vision features & hands test on a real PNG
+            import subprocess
+            _png_t = subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=green:s=160x120:d=1",
+                 "-frames:v", "1", "-f", "image2", "-vcodec", "png", "pipe:1"],
+                capture_output=True).stdout
+            _fd = feature_distances([_png_t, _png_t])
+            assert _fd == [0.0, 0.0], f"identical PNGs must have 0.0 Apple Vision distance: {_fd}"
         finally:
             urllib.request.urlopen = _o_open
             globals()["_endpoints"], globals()["_models_for"] = _o_ends, _o_models
+            globals()["LOCAL_VISION"] = _o_local
             _SEES.clear()
             _rh.clear()
         print("OK: vision --selfcheck is offline (a 404 skips the model, a spent model skips to the "

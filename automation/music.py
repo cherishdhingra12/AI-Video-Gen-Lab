@@ -242,18 +242,53 @@ def _shelf_meta():
 _STOP = {"with", "from", "that", "this", "music", "background", "score", "track", "reel",
          "short", "indian", "instrumental", "soft", "gentle", "warm", "melody", "no", "copyright"}
 _EMOTIONAL_CUES = {"emotional", "heartwarming", "heart", "touching", "tender", "elderly", "dadi",
-                   "dadaji", "family", "loneliness", "lonely", "nostalgic", "sentimental",
-                   "bittersweet", "soothing", "sad", "mournful", "sombre", "tears", "story", "warm"}
-_MELODIC_TRACK_CUES = {"bansuri", "flute", "violin", "piano", "sentimental", "soul", "soothing",
-                       "village", "memory", "nostalgic", "bittersweet", "heart", "emotional", "calm"}
+                   "dadaji", "babuji", "parents", "daughter", "family", "loneliness", "lonely",
+                   "nostalgic", "sentimental", "bittersweet", "soothing", "sad", "mournful",
+                   "sombre", "tears", "sacrifice", "broken", "story", "warm"}
+_MELODIC_TRACK_CUES = {"bansuri", "flute", "violin", "piano", "sitar", "guitar", "sarangi",
+                       "lofi", "sentimental", "soul", "soothing", "village", "memory",
+                       "nostalgic", "bittersweet", "heart", "emotional", "calm", "trending", "reels"}
 _SOLO_DRUM_CUES = {"tabla solo", "percussion solo", "festival energy", "dholak upbeat",
                    "matsya tabla", "happy birthday", "desh bhakti", "patriotic"}
 _BAD_TITLE_RE = re.compile(
     r"\b(birthday|desh\s*bhakti|patriotic|lyrical|lyrics|full\s*song|video\s*song|jukebox|"
     r"remix|dj\b|mashup|whatsapp\s*status|ringtone|karaoke|1\s*hour|3\s*hour|compilation|"
-    r"podcast|tutorial|news|reacts?)\b",
+    r"podcast|tutorial|news|reacts?|unplugged\s*vocal|male\s*version|female\s*version|singing)\b",
     re.IGNORECASE,
 )
+
+
+def _recent_tracks(limit: int = 4) -> set:
+    """Basenames of background tracks used on the most recent projects (prevents stale reuse)."""
+    pdir = os.path.join(ROOT, "projects")
+    if not os.path.isdir(pdir):
+        return set()
+    rows = []
+    for name in os.listdir(pdir):
+        mp = os.path.join(pdir, name, "music_meta.json")
+        if os.path.exists(mp):
+            try:
+                fn = json.load(open(mp, encoding="utf-8")).get("file") or ""
+                if fn:
+                    rows.append((os.path.getmtime(mp), fn))
+            except Exception:
+                pass
+    rows.sort(reverse=True)
+    return {fn for _, fn in rows[:limit]}
+
+
+def _infer_vibe(profile: dict) -> str:
+    """Map story/mood text into a concrete musical vibe bucket."""
+    ctx = f"{profile.get('mood','')} {profile.get('want','')} {profile.get('title','')} {profile.get('story','')}".lower()
+    if any(k in ctx for k in ("sacrifice", "chashma", "glasses", "babuji", "dadaji", "dadi", "parents", "daughter", "son", "lonely", "tears", "medicine", "tiffin")):
+        return "parent_sacrifice"
+    if any(k in ctx for k in ("funny", "joke", "comedy", "bunny", "tease", "laugh", "playful", "festive")):
+        return "playful_comedy"
+    if any(k in ctx for k in ("loss", "empty", "missing", "death", "grief", "mournful", "sombre", "old home")):
+        return "bittersweet_memory"
+    if any(k in ctx for k in ("sunrise", "hope", "dream", "walk", "together", "friend", "warm")):
+        return "hopeful_warmth"
+    return "trending_story"
 
 
 def _semantic_adj(track, profile):
@@ -289,9 +324,12 @@ def _semantic_adj(track, profile):
         if any(k in t_all for k in ("sad", "mournful", "sombre")):
             adj -= 0.25
 
+    if recent := profile.get("_recent_files"):
+        if (track.get("file") or "") in recent:
+            adj -= 0.42
     vc = int(track.get("view_count") or 0)
     if vc > 0:
-        adj += min(0.10, 0.02 * math.log10(max(1, vc)))
+        adj += min(0.14, 0.024 * math.log10(max(1, vc)))
     return round(adj, 3)
 
 
@@ -329,13 +367,16 @@ def fit(track, profile, rank=0.5):
     return round(max(0.0, base + _semantic_adj(track, profile)), 3)
 
 
-def pick(profile):
+def pick(profile, allow_reuse: bool = True):
     """The best-fitting track already in the library, or None when nothing clears FIT_MIN."""
     tracks = library()
     if not tracks:
         return None
+    prof = dict(profile)
+    if not allow_reuse:
+        prof["_recent_files"] = _recent_tracks()
     ranks = _ranks(tracks)
-    scored = [(fit(t, profile, ranks[i]), t) for i, t in enumerate(tracks)]
+    scored = [(fit(t, prof, ranks[i]), t) for i, t in enumerate(tracks)]
     scored = [(s, t) for s, t in scored if s is not None]
     if not scored:
         return None
@@ -343,33 +384,39 @@ def pick(profile):
     return t if s >= FIT_MIN else None
 
 
-def choose(profile, project_dir=None, force_find=False, min_shelf_score=0.92):
-    """Use the shelf when an authentic semantic+acoustic match hits min_shelf_score,
-    otherwise search YouTube for a viral relatable track, measure it, archive and install it."""
-    got = None if force_find else pick(profile)
+def choose(profile, project_dir=None, force_find=False, min_shelf_score=0.92, allow_reuse=False):
+    """Pick an unrepeated vibe-matched shelf score or explore trending relatable YouTube BGMs."""
+    prof = dict(profile)
+    recent = set() if allow_reuse else _recent_tracks()
+    prof["_recent_files"] = recent
+    got = None if force_find else pick(prof, allow_reuse=allow_reuse)
     got_score = 0.0
     if got:
-        ranks = _ranks(library())
-        idx = next((i for i, t in enumerate(library()) if t["file"] == got["file"]), 0)
-        got_score = fit(got, profile, ranks.get(idx, 0.5)) or 0.0
-    if got and got_score >= min_shelf_score:
+        tracks = library()
+        ranks = _ranks(tracks)
+        idx = next((i for i, t in enumerate(tracks) if t["file"] == got["file"]), 0)
+        got_score = fit(got, prof, ranks.get(idx, 0.5)) or 0.0
+    if got and got_score >= min_shelf_score and got["file"] not in recent:
         print(f"  library: {got['file']} (score {got_score:.2f}, hf {got['hf_db']} dB, {got['bpm']} bpm)")
         path, m = got["path"], got
     else:
-        if got:
-            print(f"  shelf best was {got['file']} ({got_score:.2f} < {min_shelf_score:.2f}) — searching for a more relatable viral score")
+        if got and got["file"] in recent:
+            print(f"  shelf top '{got['file']}' already used recently — exploring trending vibe score")
+        elif got:
+            print(f"  shelf best was {got['file']} ({got_score:.2f} < {min_shelf_score:.2f}) — exploring trending relatable score")
         else:
-            print(f"  nothing in the library fits {profile.get('want')!r} — searching for a new bed")
+            print(f"  nothing in the library fits {profile.get('want')!r} — exploring trending vibe score")
         try:
-            path = find(profile)
+            path = find(prof)
         except Exception as e:
-            print(f"  viral search unavailable ({str(e)[:70]}) — using shelf fallback")
+            print(f"  trending search unavailable ({str(e)[:70]}) — using shelf fallback")
             path = None
-        if not path and got:
-            print(f"  fallback library: {got['file']} (score {got_score:.2f})")
-            path, m = got["path"], got
-        elif not path:
-            return None
+        if not path:
+            fb = pick(profile, allow_reuse=True)
+            if not fb:
+                return None
+            print(f"  fallback library: {fb['file']}")
+            path, m = fb["path"], fb
         else:
             m = analyse(path)
     if project_dir:
@@ -477,38 +524,60 @@ def install(project_dir, track_path, track=None):
     return dest
 
 
+_VIBE_QUERIES = {
+    "parent_sacrifice": [
+        "trending reels emotional piano violin bgm no copyright indian",
+        "heart touching hindi song instrumental flute guitar reels bgm no copyright",
+        "trending soulful acoustic guitar piano nostalgic family bgm",
+    ],
+    "playful_comedy": [
+        "trending reels funny lighthearted acoustic indian bgm no copyright",
+        "upbeat happy flute ukulele comedy background music no copyright",
+    ],
+    "bittersweet_memory": [
+        "emotional sad indian bansuri flute piano bgm no copyright reels",
+        "nostalgic soulful violin sarangi instrumental background music",
+    ],
+    "hopeful_warmth": [
+        "trending inspiring indian classical fusion flute acoustic reels bgm",
+        "warm uplifting piano strings background music no copyright shorts",
+    ],
+    "trending_story": [
+        "trending instagram reels emotional background music instrumental no copyright",
+        "viral soulful indian instrumental flute violin bgm",
+    ],
+}
+
+
 def _viral_queries(profile):
-    """Build 2 high-signal YouTube queries for relatable, viral Indian Reels background scores."""
+    """Explore trending, vibe-matched YouTube BGMs tailored to the exact emotional feel of the reel."""
     q = (profile.get("mood") or "instrumental background score").strip()
     want = (profile.get("want") or "warm").lower()
-    ctx = f"{q} {want} {profile.get('title', '')} {profile.get('story', '')}".lower()
+    vibe = _infer_vibe(profile)
     toks = [w for w in re.findall(r"[a-z]{3,}", q.lower()) if w not in _STOP][:5]
-    core = " ".join(toks) if toks else "indian flute violin"
-    queries = [f"{core} background music no copyright reels instrumental"]
-    if any(k in ctx for k in _EMOTIONAL_CUES) or want in ("warm", "tender", "mournful", "sombre"):
-        queries.append("heart touching emotional indian flute violin bgm no copyright reels instrumental")
-    elif want in ("bright", "playful"):
-        queries.append("happy upbeat indian folk acoustic flute bgm no copyright reels instrumental")
-    else:
-        queries.append(f"{q} instrumental background music no copyright")
-    # Optional fast LLM query refinement when online (fail-open).
+    core = " ".join(toks) if toks else "indian flute piano"
+    queries = [f"{core} trending reels instrumental bgm no copyright"]
+    queries.extend(_VIBE_QUERIES.get(vibe, _VIBE_QUERIES["trending_story"]))
+    # Optional fast LLM vibe director when online (fail-open).
     if os.environ.get("MUSIC_LLM", "1") != "0" and (profile.get("story") or profile.get("title")):
         try:
             sys.path.insert(0, ROOT)
             import agents
             prompt = (
-                "Return ONLY one short 5-7 word YouTube search query (no quotes) to find a viral, "
-                "relatable copyright-free instrumental BGM for an Indian emotional animated reel.\n"
-                f"Title: {profile.get('title','')}\nMood: {q} ({want})\n"
-                "Must include instrumental/bgm/flute/violin/piano keywords."
+                "Return ONLY 2 short YouTube search queries (one per line, no bullets/quotes) to find "
+                "trending, viral, copyright-free INSTRUMENTAL background scores matching this reel's vibe.\n"
+                f"Title: {profile.get('title','')}\nStory/Vibe: {str(profile.get('story',''))[:280]}\n"
+                f"Mood: {q} ({want})\n"
+                "Prefer trending Hinglish/Indian Reels instrumental covers (piano, violin, flute, lofi, acoustic guitar)."
             )
-            txt, _ = agents.chat([{"role": "user", "content": prompt}], max_tokens=40)
-            cand_q = re.sub(r'["\'\n]+', " ", txt or "").strip()
-            if 10 <= len(cand_q) <= 90:
-                queries.insert(0, cand_q)
+            txt, _ = agents.chat([{"role": "user", "content": prompt}], max_tokens=70)
+            llm_qs = [re.sub(r'^[\d\.\-\*\s"\']+|[ "\']+$', "", ln).strip()
+                      for ln in (txt or "").splitlines() if 10 <= len(ln.strip()) <= 95]
+            for lq in reversed(llm_qs[:2]):
+                queries.insert(0, lq)
         except Exception:
             pass
-    return list(dict.fromkeys(queries))[:3]
+    return list(dict.fromkeys(queries))[:4]
 
 
 def find(profile, *, candidates=8, keep=3, dest=None):
@@ -522,6 +591,12 @@ def find(profile, *, candidates=8, keep=3, dest=None):
     os.makedirs(work, exist_ok=True)
 
     seen_ids, rows = set(), []
+    existing_urls = set()
+    try:
+        lib_txt = open(os.path.join(LIB, "LIBRARY.md"), encoding="utf-8").read()
+        existing_urls = set(re.findall(r"https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{6,})", lib_txt))
+    except OSError:
+        pass
     for query in _viral_queries(profile):
         listing = _run(["yt-dlp", f"ytsearch{candidates}:{query}",
                         "--print", "%(id)s\t%(title)s\t%(duration)s\t%(uploader)s\t%(view_count)s",
@@ -531,7 +606,7 @@ def find(profile, *, candidates=8, keep=3, dest=None):
             if len(parts) < 5:
                 continue
             vid, title, dur_s, uploader, vc_s = parts[0], parts[1], parts[2], parts[3], parts[4]
-            if vid in seen_ids or _BAD_TITLE_RE.search(title):
+            if vid in seen_ids or vid in existing_urls or _BAD_TITLE_RE.search(title):
                 continue
             try:
                 dur = float(dur_s or 0)
@@ -656,24 +731,29 @@ if __name__ == "__main__":
         assert fit(flute_t, emo_prof, rank=0.66) > fit(drum_t, emo_prof, rank=0.66), \
             "semantic mood guard must reject solo tabla in favor of melodic flute/violin on warm emotional reels"
         assert _BAD_TITLE_RE.search("Happy Birthday Indian Classical") and _BAD_TITLE_RE.search("Desh Bhakti BGM")
-        print("OK: brightness, tempo, semantic/viral mood fit, ebur128 intro-skip and sync are measured")
+        assert _infer_vibe({"mood": "babuji chashma sacrifice", "want": "warm"}) == "parent_sacrifice"
+        assert "trending" in " ".join(_viral_queries({"mood": "warm flute", "want": "warm", "title": "Taped Glasses"})).lower()
+        print("OK: brightness, tempo, trending vibe & anti-repeat music explorer verified")
         raise SystemExit(0)
 
-    if "--remusic" in sys.argv:
-        args = sys.argv[sys.argv.index("--remusic") + 1:]
+    if "--explore" in sys.argv or "--remusic" in sys.argv:
+        flag = "--explore" if "--explore" in sys.argv else "--remusic"
+        args = sys.argv[sys.argv.index(flag) + 1:]
         pdir = next((a for a in args if not a.startswith("--")), None)
         if not pdir or not os.path.isdir(pdir):
-            raise SystemExit("usage: python3 automation/music.py --remusic projects/<name> [--find-new]")
+            raise SystemExit(f"usage: python3 automation/music.py {flag} projects/<name> [--find-new]")
         sl_path = os.path.join(pdir, "shotlist.json")
         sl = json.load(open(sl_path, encoding="utf-8")) if os.path.exists(sl_path) else {}
+        sc_path = os.path.join(pdir, "script.md")
+        story_txt = open(sc_path, encoding="utf-8").read()[:600] if os.path.exists(sc_path) else (sl.get("world") or "")
         prof = {
             "mood": sl.get("music_mood") or "warm emotional Indian flute violin melody",
             "want": sl.get("music_want") or "warm",
             "title": sl.get("title") or os.path.basename(pdir),
-            "story": sl.get("world") or "",
+            "story": story_txt,
             "min_seconds": 25,
         }
-        got = choose(prof, project_dir=pdir, force_find=("--find-new" in args))
+        got = choose(prof, project_dir=pdir, force_find=("--find-new" in args or flag == "--explore"))
         print("->", got or "no score installed")
         raise SystemExit(0 if got else 1)
 

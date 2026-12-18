@@ -1,9 +1,10 @@
 // visionkit.swift — the macOS Vision helper the Python side shells out to.
 //
 // Two questions the reel pipeline keeps asking and must never answer with a guess:
-//   faces  — where is a person's face in this frame? (caption cards must never land on one)
-//   ocr    — is there readable writing baked into this frame? (the film must carry no captions
-//            of its own; the only words on screen are ours, added after the cut)
+//   faces    — where is a person's face in this frame? (caption cards must never land on one)
+//   ocr      — is there readable writing baked into this frame? (no baked-in captions)
+//   features — perceptual feature-print similarity across keyframes (0.0..1.0 style/lighting outlier detection)
+//   hands    — hand-pose joint count per detected hand (fast anatomical sanity check)
 //
 // It is Apple's own on-device model: offline, deterministic, no API, no key, no pip dependency —
 // and it actually sees a face on a warm amber frame, which a colour-based skin rule does not
@@ -27,9 +28,40 @@ func box(_ b: CGRect, _ W: CGFloat, _ H: CGFloat) -> String {
 }
 
 let argv = Array(CommandLine.arguments.dropFirst())
-guard let mode = argv.first, mode == "faces" || mode == "ocr" else {
-    FileHandle.standardError.write("usage: visionkit faces|ocr <png>…\n".data(using: .utf8)!)
+guard let mode = argv.first,
+      mode == "faces" || mode == "ocr" || mode == "features" || mode == "hands" else {
+    FileHandle.standardError.write("usage: visionkit faces|ocr|features|hands <png>…\n".data(using: .utf8)!)
     exit(2)
+}
+
+if mode == "features" {
+    var obsList: [(String, VNFeaturePrintObservation?)] = []
+    for path in argv.dropFirst() {
+        guard let img = CIImage(contentsOf: URL(fileURLWithPath: path)) else {
+            obsList.append((path, nil)); continue
+        }
+        let req = VNGenerateImageFeaturePrintRequest()
+        let handler = VNImageRequestHandler(ciImage: img, options: [:])
+        do {
+            try handler.perform([req])
+            obsList.append((path, req.results?.first))
+        } catch {
+            obsList.append((path, nil))
+        }
+    }
+    let anchor = obsList.first?.1
+    for (idx, item) in obsList.enumerated() {
+        guard let obs = item.1 else { print("\(item.0)\tERR"); continue }
+        if idx == 0 || anchor == nil { print("\(item.0)\t0.000"); continue }
+        var dist: Float = 0
+        do {
+            try obs.computeDistance(&dist, to: anchor!)
+            print("\(item.0)\t\(String(format: "%.3f", dist))")
+        } catch {
+            print("\(item.0)\tERR")
+        }
+    }
+    exit(0)
 }
 
 for path in argv.dropFirst() {
@@ -44,6 +76,15 @@ for path in argv.dropFirst() {
         let req = VNDetectFaceRectanglesRequest()
         do { try handler.perform([req]) } catch { print("\(path)\tERR"); continue }
         out = (req.results ?? []).map { box($0.boundingBox, W, H) }
+    } else if mode == "hands" {
+        let req = VNDetectHumanHandPoseRequest()
+        req.maximumHandCount = 4
+        do { try handler.perform([req]) } catch { print("\(path)\tERR"); continue }
+        for h in req.results ?? [] {
+            let pts = (try? h.recognizedPoints(.all)) ?? [:]
+            let valid = pts.values.filter { $0.confidence > 0.2 }.count
+            out.append("hand:\(valid)")
+        }
     } else {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate

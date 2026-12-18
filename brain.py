@@ -104,17 +104,29 @@ class LocalBrain:
         # finished reels = either final name, each with its persisted craft-gate verdict
         qcs = {q["project"]: q for q in self.st.qc_verdicts()}
         out = []
+        viral_alerts = []
         if os.path.isdir(PROJECTS):
             for p in sorted(os.listdir(PROJECTS)):
                 fin = _final(os.path.join(PROJECTS, p))
                 if not fin:
                     continue
                 q = qcs.get(p)
+                warns = []
+                if q and q["verdict"]:
+                    try:
+                        warns = json.loads(q["verdict"]).get("warn") or []
+                    except Exception:
+                        warns = []
+                if warns:
+                    viral_alerts.append({"project": p, "warnings": warns})
                 out.append({"project": p, "final": os.path.relpath(fin, ROOT),
                             "qc": ("pass" if q and q["ok"] else "held" if q else "unchecked"),
                             "block": q["block_n"] if q else 0,
-                            "gate": q["gate_n"] if q else 0})
+                            "gate": q["gate_n"] if q else 0,
+                            "warn": len(warns),
+                            "warnings": warns})
         held = [x["project"] for x in out if x["qc"] == "held"]
+        unreviewed = [x["project"] for x in out if x["qc"] == "pass" and not self.st.eye_review(x["project"])]
         needs = []
         if work.get("failed"):
             needs.append(f"{work['failed']} job(s) failed — inspect last_error")
@@ -141,6 +153,11 @@ class LocalBrain:
                          f"brain.py review <project>: {', '.join(held)}")
         if pending:
             needs.append(f"{pending} proposed lesson(s) await review — brain.py candidates")
+        if viral_alerts:
+            for va in viral_alerts:
+                needs.append(f"{va['project']}: {len(va['warnings'])} viral/craft warning(s) — " + "; ".join(va["warnings"][:2]))
+        if unreviewed:
+            needs.append(f"{len(unreviewed)} passing reel(s) await human eye-review sign-off: {', '.join(unreviewed)}")
         last_cycles = [e for e in self.st.events(limit=500) if e["kind"] == "learning_cycle"]
         last_cycle = None
         if last_cycles:
@@ -156,7 +173,7 @@ class LocalBrain:
             "knowledge": {"craft_lessons": len(cl), "gating": gating,
                           "reels_fingerprinted": reels, "candidates_pending": pending},
             "deliverables": [x["project"] for x in out], "reels": out, "needs": needs,
-            "last_cycle": last_cycle,
+            "viral_alerts": viral_alerts, "last_cycle": last_cycle,
         }
 
     # ---- mother-brain COMMAND port (defined, not wired) ----
@@ -299,7 +316,7 @@ class LocalBrain:
                     "final": os.path.basename(final) if final else None,
                     "duration_s": (round(qc._duration(final), 2) if final else None),
                     "fps": (qc._fps(final) if final and hasattr(qc, "_fps") else None),
-                    "silent_clips": max(0, len(lay.get("clips") or []) - len(lay.get("narration") or [])),
+                    "silent_clips": max(0, int(lay.get("clips") or 0) - len(lay.get("narration") or [])),
                     "qc": (self.st.qc_verdicts(name)[0]["ok"] if self.st.qc_verdicts(name) else None)}
             self.st.log_event("generation", json.dumps(fact, ensure_ascii=False))
             filed = []
@@ -485,8 +502,8 @@ class LocalBrain:
         },
         {
             "slug": "hinglish-audience-language",
-            "title": "Use Hinglish for reel dialogues/subtitles and Hinglish or English only for hooks, descriptions, hashtags and keywords",
-            "why": "Owner directive 2026-12-18: Roman-script Hinglish and English maximize pan-Indian and global audience reach instead of restricting to Devanagari Hindi.",
+            "title": "Keep visual prompts in English, spoken dialogues in Devanagari Hindi, and viewer copy (hook/moral/CTA/subtitles/title/description/keywords/hashtags) in Hinglish or English",
+            "why": "Owner directive 2026-12-19: Roman Hinglish in spoken Veo prompts causes vowel & dental/retroflex slurring (beta->betaa/danta, toota->tuta, dard->dard). Spoken lines must be Devanagari in script/shotlist prompts, while all on-screen text and publishing metadata stay Hinglish or English ONLY.",
             "tier": "film",
             "severity": "block",
             "source": "owner-standing-rule",
@@ -501,10 +518,58 @@ class LocalBrain:
         },
         {
             "slug": "music-viral-semantic-match",
-            "title": "Score background tracks by semantic mood, tempo/instrumentation fit, and viral traction alongside spectral brightness",
-            "why": "Spectral brightness alone once put a 185-BPM festival tabla solo behind an emotional grandmother reel. Match melody mood, penalize solo percussion on emotional stories, and rank YouTube candidates by viral views.",
+            "title": "Explore fresh trending, vibe-matched instrumental scores per reel instead of repeating recent tracks",
+            "why": "Every reel should have a distinct trending background feel matched to its story arc (e.g. parent sacrifice piano/violin vs elder warmth bansuri) with anti-repeat cooling across recent projects.",
             "tier": "film",
             "severity": "publish-gate",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "prop-exclusivity-no-duplicate",
+            "title": "Enforce solo focal prop and bare-wearable locks so removed/broken props never duplicate onto owner faces",
+            "why": "In babuji-ka-naya-nazar clip_003, framing Babuji next to his broken taped glasses leaked phantom wire-rim glasses onto his nose. Discovery shots must isolate the discoverer or lock completely bare eyes.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "viral-26s-word-budget",
+            "title": "Keep 5-clip Reels tightly paced around 45-60 spoken Hindi words (~24-28s finished runtime)",
+            "why": "Overstuffing every clip with 15-18 words pushes reels past 35s and dulls retention; tighter 9-12 word beats finish around 25-27s at 26fps.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "local-apple-mlx-vision",
+            "title": "Use Apple Vision + on-device M3 MLX-VLM with Direct Gemini fallback; never route vision via OmniRoute or FreeLLMAPI",
+            "why": "OmniRoute and FreeLLMAPI vision routes were blind or hung QC for 25+ minutes. Apple Vision handles faces/OCR/features/hands natively and M3 4-bit MLX-VLM runs fast locally without router stalls.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "prop-frame-continuity",
+            "title": "Lock single-object prop exclusivity (no spare glasses on tables/laps) and identical eyewear frame color/thickness across clips",
+            "why": "In babuji-ka-naya-nazar, clip_000 drew spare glasses on the lamp table and clip_004 morphed thin metal frames into tortoiseshell. Validate_plan, clip_prompts, and vision prompts now lock single props and identical frame style.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "foley-aware-asr-trim",
+            "title": "Use Whisper ASR word onset/offset alongside silencedetect and clamp subtitle cues across xfade joins",
+            "why": "Veo footsteps/room-tone masked a 2.58s unvoiced opener and 1.14s tail, and xfade transitions overlapped adjacent subtitle cues by 0.09s. ASR-aware trimming and sequential cue clamping heal both at zero credit cost.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "viral-readiness-self-report",
+            "title": "Auto-audit vocal hook latency, 24-28s runtime, word budget, and subtitle collisions and surface alerts in brain.py report",
+            "why": "Retention flaws (2.58s dead start, 34.41s bloat, overlapping subtitles) must be surfaced proactively by qc.py and brain.report() rather than waiting for human review.",
+            "tier": "process",
+            "severity": "warn",
             "source": "owner-standing-rule",
         },
     ]
@@ -759,8 +824,9 @@ def _print(r: dict):
         lc = r["last_cycle"]
         print(f"  cycle:   pulse @ {lc.get('when')} ({lc.get('active_lessons')} rules, "
               f"{lc.get('absorbed_count')} reels absorbed)")
-    print("  reels:   " + (", ".join(f"{x['project']}[{x['qc']}]" for x in r.get("reels", []))
-                          or "none built"))
+    print("  reels:   " + (", ".join(
+        f"{x['project']}[{x['qc']}" + (f"/{x['warn']}w" if x.get("warn") else "") + "]"
+        for x in r.get("reels", [])) or "none built"))
     for n in r["needs"]:
         print(f"  NEEDS:   {n}")
 

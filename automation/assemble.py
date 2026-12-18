@@ -201,20 +201,31 @@ def _has_voice(p):
 
 def _keep_windows(p):
     """The ONE span of a clip to keep, in the clip's own time: from PRE before its first line to
-    POST after its last, and nothing else. A single late start reads as one continuous shot; a cut
-    inside the span reads as a jump, which is the jerk this replaced. Returns None when the clip
-    has no voice (the picture decides there, not the sound) or when the span is the whole clip."""
+    POST after its last, and nothing else. Uses silencedetect plus ASR word bounds so Veo Foley
+    noise (footsteps, door creaks, room tone) cannot trap a reel in >1.2s of unvoiced dead air."""
     if not _has_voice(p):
         return None
     d = _dur(p)
     sil = _merge(_silences(p))
-    if not sil:
-        return None
-    a = max(0.0, sil[0][1] - PRE) if sil[0][0] <= 0.15 else 0.0        # opens silent: start late
-    b = min(d, sil[-1][0] + POST) if sil[-1][1] >= d - 0.15 else d     # closes silent: end early
+    a = max(0.0, sil[0][1] - PRE) if (sil and sil[0][0] <= 0.15) else 0.0
+    b = min(d, sil[-1][0] + POST) if (sil and sil[-1][1] >= d - 0.15) else d
+    # Foley/ambience louder than TRIM_DB hides unvoiced heads and tails from silencedetect;
+    # cached Whisper word bounds recover the true speech window without cutting into spoken words.
+    try:
+        segs = _transcribe(p)
+        words = [w for s in (segs or []) for w in (s.get("words") or [])]
+        if words:
+            w0 = min(float(w["start"]) for w in words)
+            w1 = max(float(w["end"]) for w in words)
+            if a == 0.0 and w0 > 1.2:
+                a = max(0.0, w0 - PRE)
+            if b >= d - 0.15 and w1 < d - (POST + 0.40):
+                b = min(b, w1 + POST)
+    except Exception:  # noqa: BLE001 — ASR unavailable falls back to silencedetect only
+        pass
     if (cut := _junk_tail(p)):                     # a repeat or a hallucination at the end
         b = min(b, cut)
-    if b - a < 0.30 or (a <= 0.05 and b >= d - 0.05):
+    if (not sil and a == 0.0 and b >= d - 0.05) or b - a < 0.30 or (a <= 0.05 and b >= d - 0.05):
         return None
     return [(a, b)]
 
@@ -271,9 +282,10 @@ def _junk_tail(p) -> float:
             break
         seen.append(w)
         real_end = max(real_end, max(x["end"] for x in s["words"]))
-    if junk_words:
-        # the junk starts where the REPEAT starts; the cut goes just after the last real word
-        real_end = min(w["start"] for w in junk_words) - 0.05
+    if not junk_words:
+        return 0.0
+    # the junk starts where the REPEAT or HALLUCINATION starts; the cut goes just after real speech
+    real_end = min(w["start"] for w in junk_words) - 0.05
     if real_end <= 0.0:
         return 0.0
     d = _dur(p)
@@ -305,7 +317,7 @@ def _transcribe(p) -> list:
     cannot spot a repeat or a hallucination."""
     import json as _json
     cache = p + ".asr.json"
-    if os.path.exists(cache):
+    if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(p):
         try:
             return _json.load(open(cache, encoding="utf-8"))
         except Exception:                                         # noqa: BLE001
@@ -565,11 +577,19 @@ _CONS = {"क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n", "च": "c
          "ढ़": "dh", "फ़": "f", "ळ": "l"}
 _VOWEL = {"अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
           "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au"}
-_MATRA = {"ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
-          "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ं": "n", "ँ": "n", "ः": "h"}
+_MATRA = {"ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "oo", "ृ": "ri",
+          "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ं": "n", "ँ": "n", "ः": "h"}
 _DEVA_WORDS = {"हैं": "hain", "है": "hai", "हूँ": "hoon", "नहीं": "nahi", "मैं": "main",
                "में": "mein", "और": "aur", "भी": "bhi", "तो": "toh", "क्यों": "kyun",
-               "क्या": "kya", "आप": "aap", "कोई": "koi", "दादी": "Dadi", "दादाजी": "Dadaji"}
+               "क्या": "kya", "आप": "aap", "आपका": "aapka", "आपने": "aapne", "कोई": "koi",
+               "कुछ": "kuch", "ख़ुद": "khud", "खुद": "khud", "दादी": "Dadi", "दादाजी": "Dadaji",
+               "बाबूजी": "Babuji", "बाबुजी": "Babuji", "बेटा": "beta", "तुम्हारा": "tumhara",
+               "मेरा": "mera", "हमारा": "hamara", "यह": "yeh", "वह": "woh", "कहाँ": "kahan",
+               "यहाँ": "yahan", "वहाँ": "wahan", "गया": "gaya", "गई": "gayi", "दिया": "diya",
+               "लिया": "liya", "किया": "kiya", "हो": "ho", "था": "tha", "थी": "thi",
+               "रहे": "rahe", "रहा": "raha", "रही": "rahi", "चश्मा": "chashma", "डॉक्टर": "doctor",
+               "मिनट": "minute", "बिल्कुल": "bilkul", "साफ़": "saaf", "साफ": "saaf", "जब": "jab",
+               "तक": "tak", "सब": "sab", "हँसता": "hansta", "दर्द": "dard"}
 
 
 def _to_hinglish(text: str) -> str:
@@ -601,8 +621,14 @@ def _to_hinglish(text: str) -> str:
                 if nxt == "्":
                     i += 1
                 elif nxt in _MATRA:
+                    if nxt in ("ं", "ँ"):
+                        buf.append("a")
                     buf.append(_MATRA[nxt])
                     i += 1
+                    # Keep nasalization cleanly attached without extra schwa inside clusters.
+                    if nxt in ("ं", "ँ") and i + 1 < len(core) and core[i + 1] in _MATRA:
+                        buf.append(_MATRA[core[i + 1]])
+                        i += 1
                 elif nxt and nxt not in (" ",) and i + 1 < len(core):
                     buf.append("a")
             elif ch in _MATRA:
@@ -615,13 +641,13 @@ def _to_hinglish(text: str) -> str:
 
 
 def _clip_dialogues(project_dir):
-    """Map clip idx -> spoken Hinglish dialogue from shotlist.json (for Roman script alignment)."""
+    """Map clip idx -> Roman Hinglish subtitle line (prefer shotlist.subtitle, else transliterate Devanagari dialogue)."""
     p = os.path.join(project_dir, "shotlist.json")
     if not os.path.exists(p):
         return {}
     try:
         data = json.load(open(p, encoding="utf-8"))
-        return {int(c.get("idx", i)): (c.get("dialogue") or "").strip()
+        return {int(c.get("idx", i)): _to_hinglish((c.get("subtitle") or c.get("dialogue") or "").strip())
                 for i, c in enumerate(data.get("clips") or [])}
     except Exception:
         return {}
@@ -671,10 +697,11 @@ def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
     if not BURNED_SUBS:
         return []
     subs = []
+    last_ce = 0.0
     dlg_map = _clip_dialogues(project_dir)
-    # Never overlap any card sitting in the lower half of the screen.
-    card_busy = [(float(w["start"]), float(w["end"])) for k, w in placed.items()
-                 if int(w.get("y1", 0)) >= 720]
+    # Track lower cards so subtitles stay clear without dropping opening spoken lines.
+    lower_cards = [(float(w["start"]), float(w["end"]), int(w.get("y0", 0)), int(w.get("y1", 0)))
+                   for k, w in placed.items() if int(w.get("y1", 0)) >= 720]
     for ci, clip_path in enumerate(clips):
         if not _has_voice(clip_path):
             continue
@@ -704,14 +731,14 @@ def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
         script_words = (dlg_map.get(orig_idx) or "").split()
         if script_words and len(script_words) == len(tokens):
             for k, sw in enumerate(script_words):
-                tokens[k][2] = sw
+                tokens[k][2] = _to_hinglish(sw)
         elif script_words and len(script_words) >= 3:
             s_tot, e_tot = tokens[0][0], tokens[-1][1]
             span = max(0.3, e_tot - s_tot)
             tokens = [
                 [round(s_tot + (k / len(script_words)) * span, 3),
                  round(s_tot + ((k + 1) / len(script_words)) * span, 3),
-                 sw]
+                 _to_hinglish(sw)]
                 for k, sw in enumerate(script_words)
             ]
         else:
@@ -722,13 +749,22 @@ def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
                                         lo_frac=0.64, hi_frac=0.82)
         if y_sub is None:
             y_sub = 896
+        clip_t0, clip_t1 = starts[ci], starts[ci] + eff[ci]
+        sub_busy = []
+        for bs, be, cy0, cy1 in lower_cards:
+            if clip_t0 < be and clip_t1 > bs and y_sub < cy1 + 12 and (y_sub + 92) > cy0:
+                above_y = cy0 - 132
+                if above_y >= 700:
+                    y_sub = min(y_sub, above_y)
+                else:
+                    sub_busy.append((bs, be))
         chunks = _phrase_chunks(tokens, max_words=5)
         for idx, ch in enumerate(chunks):
-            cs = starts[ci] + max(0.0, ch[0][0] - 0.04)
+            cs = max(last_ce + 0.02, starts[ci] + max(0.0, ch[0][0] - 0.04))
             next_s = (starts[ci] + chunks[idx + 1][0][0] - 0.06) if (idx + 1 < len(chunks)) else (starts[ci] + eff[ci])
             ce = min(starts[ci] + eff[ci] - 0.02, next_s, starts[ci] + ch[-1][1] + 0.10)
-            # Clip cleanly before any lower card / CTA window rather than overlapping or flashing late.
-            for bs, be in card_busy:
+            # Clip cleanly before any truly colliding lower card / CTA window.
+            for bs, be in sub_busy:
                 if cs < be and ce > bs:
                     if cs < bs:
                         ce = bs - 0.04
@@ -736,6 +772,7 @@ def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
                         cs = be + 0.04
             if ce - cs < 0.25:
                 continue
+            last_ce = ce
             words_txt = [t[2] for t in ch]
             line = " ".join(words_txt)
             lines = [line]
@@ -806,23 +843,31 @@ def style_preflight(clips):
             print(f"  WARNING: {os.path.basename(p)} could not be classified — check it by eye")
         if first:
             frames.append((p, first))
-    if len(frames) >= 2:
-        scan = vis.style_scan([f for _, f in frames])
-        if scan is None:
-            print("  WARNING: clip-against-clip look could not be reviewed — check it by eye")
-        elif scan["whole_reel"]:
-            # MORE than half differ from clip 0, so clip 0 is the odd one out — re-shooting the
-            # rest would be re-shooting the reel. Never auto-rejected: that is the owner's call.
-            print(f"  NOTE: every clip differs from the first ({scan['detail']}) — that is the "
-                  "whole reel's look, not one bad clip; building, the owner settles this")
-        else:
-            for i in scan.get("unreviewed") or []:
-                # a clip whose sampled frame holds no person: the look check had nothing to
-                # compare, which is not a pass — say so, and let the eye be the backstop.
-                print(f"  WARNING: clip {i} could not be compared to clip 0 (no person in its "
-                      f"frame) — check it by eye")
-            for i in scan["flagged"]:
-                bad.append((frames[i][0], f"does not match the reel's look ({scan['detail']})"))
+    try:
+        if len(frames) >= 2:
+            dists = vis.feature_distances([f for _, f in frames])
+            if dists and any(d is not None and d > 0.95 for d in dists[1:]):
+                outs = ", ".join(f"{os.path.basename(frames[i][0])}={dists[i]:.2f}"
+                                 for i in range(1, len(dists)) if dists[i] is not None and dists[i] > 0.95)
+                print(f"  Apple Vision feature-distance note: {outs}")
+            scan = vis.style_scan([f for _, f in frames])
+            if scan is None:
+                print("  WARNING: clip-against-clip look could not be reviewed — check it by eye")
+            elif scan["whole_reel"]:
+                # MORE than half differ from clip 0, so clip 0 is the odd one out — re-shooting the
+                # rest would be re-shooting the reel. Never auto-rejected: that is the owner's call.
+                print(f"  NOTE: every clip differs from the first ({scan['detail']}) — that is the "
+                      "whole reel's look, not one bad clip; building, the owner settles this")
+            else:
+                for i in scan.get("unreviewed") or []:
+                    # a clip whose sampled frame holds no person: the look check had nothing to
+                    # compare, which is not a pass — say so, and let the eye be the backstop.
+                    print(f"  WARNING: clip {i} could not be compared to clip 0 (no person in its "
+                          f"frame) — check it by eye")
+                for i in scan["flagged"]:
+                    bad.append((frames[i][0], f"does not match the reel's look ({scan['detail']})"))
+    finally:
+        vis.unload_local()
     if bad:
         print("STYLE DRIFT — refusing to build: "
               + "; ".join(f"{os.path.basename(p)}: {e}" for p, e in bad))
@@ -930,7 +975,15 @@ def _crop_filter(spec) -> str:
         p = float(spec.get("punch_in") or 1.10)
         w = int(720 / p) // 2 * 2
         h = int(1280 / p) // 2 * 2
-        x = int(spec.get("x", (720 - w) / 2)) // 2 * 2
+        x_align = spec.get("x_align", "center")
+        if "x" in spec:
+            x = int(spec["x"]) // 2 * 2
+        elif x_align == "left":
+            x = 0
+        elif x_align == "right":
+            x = (720 - w) // 2 * 2
+        else:
+            x = int((720 - w) / 2) // 2 * 2
         align = spec.get("align", "center")
         if align == "top":
             y = int(spec.get("y", 0)) // 2 * 2
@@ -1160,7 +1213,8 @@ def build(project_dir, clips_dir=None, absorb=True):
         m_idx = re.search(r"clip_(\d+)", c_base)
         clip_idx = int(m_idx.group(1)) if m_idx else i
         v_in = ins_map.get(i, i)
-        crop_spec = crops.get(c_base) or crops.get(str(i))
+        crop_spec = (crops.get(c_base) or crops.get(c_base.removesuffix(".gap.mp4"))
+                     or crops.get(f"clip_{clip_idx:03d}.mp4") or crops.get(str(clip_idx)) or crops.get(str(i)))
         cf = _crop_filter(crop_spec) if (crop_spec and i not in ins_map) else ""
         if cf:
             vf = f"{cf},{FIT},format=yuv420p,fps={src_fps},setsar=1"
@@ -1372,8 +1426,10 @@ def build(project_dir, clips_dir=None, absorb=True):
                     "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out],
                    check=True, capture_output=True)
     for c in clips:                       # the compressed temp copies are scratch, always
-        if c.endswith(".gap.mp4") and os.path.exists(c):
-            os.remove(c)
+        if c.endswith(".gap.mp4"):
+            for scratch in (c, c + ".asr.json"):
+                if os.path.exists(scratch):
+                    os.remove(scratch)
 
     probs = verify_playable(out, out_len)
     if probs:
