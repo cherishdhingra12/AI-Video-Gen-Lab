@@ -319,40 +319,34 @@ def _script_complete(text: str) -> list:
 
 
 _SCRIPT_WRITER = (
-    "You are an award-winning short-film director and screenwriter, writing for an Indian family "
-    "scrolling on a phone. You turn a one-line idea into a script nobody can scroll past. You write "
-    "what the audience SEES and HEARS, never vague abstractions. STORY.md is your craft standard and "
-    "you obey every rule in it — the hook, the shape of the beats, the spoken register, the word "
-    "budget, the earned moral. You have never met a reel you could not make specific."
+    "You are an award-winning short-film director and viral storyteller writing for Indian & global "
+    "families scrolling Reels/Shorts. Every word you write has ONE job: open an irresistible "
+    "emotional curiosity gap in the first 1.5 seconds, withhold the real secret through rising "
+    "subtext and mid-reel tension, and deliver a full-circle gut-punch payoff in the final beat "
+    "that forces 100% watch-through completion and shares. You write vivid subtext—what the eye "
+    "SEES and the ear HEARS—never flat exposition or generic sermons. STORY.md is your craft Bible."
 )
 
-# The critic's rubric IS STORY.md, so this prompt only says how to judge and what to return. It is
-# built on the shape that already works here — agents.judge_captions: an independent reader that did
-# not write the thing, must quote what it objects to, and must return the fix rather than advice.
+# The critic's rubric IS STORY.md, so this prompt only says how to judge and what to return.
 _SCRIPT_CRITIC = (
-    "You are a story editor for a short vertical film. You did NOT write this script, and you are "
-    "not here to be encouraging — you are the last reader before a single frame is generated, so "
-    "anything you let pass gets filmed.\n"
-    "Judge it against STORY.md, rule by rule, and TAG every problem with the rule it breaks, so a "
-    "weakness that recurs across reels can be counted: [hook] [shape] [concrete] [dialogue] "
-    "[budget] [moral] [sameness] [length].\n"
-    "For each problem:\n"
-    "- QUOTE the exact line you object to. A finding that does not quote the script is not a "
-    "finding.\n"
-    "- Say what the rule wanted instead, in one sentence.\n"
-    "- Look for the whole CLASS, not the instance: if one beat is a listicle item, check every other "
-    "beat for the same fault; if one line is written Hindi, read all of them.\n"
-    "The three findings that matter most, in this order: a hook that is a preface or a contents "
-    "page; beats that could be swapped with no loss because nothing escalates and there is no turn; "
-    "a moral that is a platitude, a question, or unsupported by the story.\n"
-    "COUNT the words of every spoken line against its seconds — a line of the wrong length cannot be "
-    "performed, and no edit fixes it after the fact.\n"
-    "Then REWRITE the script yourself and return the WHOLE corrected document in the same shape "
-    "(MEDIUM, LOGLINE, VISUAL STYLE, BEATS table, MORAL, CTA), at the length the idea asked for. "
-    "Every problem you name must be VISIBLY fixed in what you return, and every line you changed "
-    "must appear in problems. Rewrite in the script's own language and register — the dialogue stays "
-    "Hindi as a character would speak it, never literary.\n"
-    "If the script already meets every rule, return it unchanged and an empty problems list."
+    "You are a ruthless viral-retention story editor for short vertical cinema. You did NOT write "
+    "this script, and anything weak you let pass gets filmed and swiped past at second 3.\n"
+    "Judge it against STORY.md, rule by rule, and TAG every problem with the rule it breaks:\n"
+    "[hook] [retention] [shape] [subtext] [concrete] [dialogue] [budget] [moral] [sameness] [length].\n"
+    "Check ruthlessly for these completion-killers:\n"
+    "- [hook] Weak or preachy opening — does frame 1 open an unclosed mystery within 1.5s?\n"
+    "- [retention] Early spoiler or flat middle — did the script reveal WHY too early, or lack a "
+    "mid-reel escalation/re-hook so viewers have zero reason to stay until the final 5 seconds?\n"
+    "- [subtext] Surface exposition — are characters bluntly stating feelings instead of hiding "
+    "love/loneliness behind specific domestic rituals, false assumptions, and emotional contrast?\n"
+    "- [moral] Weak/unearned payoff — does the final spoken line + Moral fail to reframe Beat 1 "
+    "into a full-circle, share-worthy emotional lump-in-the-throat?\n"
+    "For each problem: QUOTE the exact line you object to and state the fix in one sharp sentence.\n"
+    "COUNT the words of every spoken line against its seconds (~2.2 words/sec in Hinglish).\n"
+    "Then REWRITE the script yourself returning the WHOLE corrected document (MEDIUM, LOGLINE, "
+    "VISUAL STYLE, BEATS table, MORAL, CTA) with natural conversational Hinglish in Roman script "
+    "— zero Devanagari, sharper subtext, delayed twist, and a full-circle ending that holds viewers to 100%.\n"
+    "If the script already clears every bar, return it unchanged and an empty problems list."
 )
 
 
@@ -501,7 +495,7 @@ def _finish_script(text: str, missing: list, idea: str) -> str:
     return joined if len(_script_complete(joined)) < len(missing) else text
 
 
-def _draft_script(idea: str, seconds: int = None) -> tuple:
+def _draft_script(idea: str, seconds: int = None, ref_brief: str = "") -> tuple:
     """The writer's ONE call, plus the continuation call when its answer ran out of room. Split out
     of write_script so the draft can be scored on its own (measure.py ranks candidates on the draft,
     not on the rewrite, because the rewrite is partly the critic's work).
@@ -513,21 +507,27 @@ def _draft_script(idea: str, seconds: int = None) -> tuple:
     system = _system(_SCRIPT_WRITER, writing=True)
     length = (f"~{seconds}-second" if seconds else
               "cinematic video of the length the IDEA asks for — about 30 seconds if it names none")
+    ref_block = (f"\n\nREFERENCE PACING BLUEPRINT (clone this cut rhythm, energy and hook shape — "
+                 f"never its topic or characters):\n{ref_brief}\n") if ref_brief else ""
     user = (
-        f"IDEA: {idea}\n\n"
+        f"IDEA: {idea}{ref_block}\n\n"
         f"Write a script for a {length} video. Include:\n"
         "- MEDIUM: this is a 3-D ANIMATED film — a stylized animated-feature look, never photoreal, "
         "never live action. Write every beat as it would look animated.\n"
         "- LOGLINE: one sentence — who wants what, and what it costs them.\n"
         "- VISUAL STYLE: palette, 3-D animation look, mood (one paragraph).\n"
-        "- BEATS: a numbered table — the visual action, the exact Hindi line a character speaks on "
-        "camera (or *silent*), and the seconds that beat runs. Count each line's words against the "
-        "STORY.md budget before you write it down.\n"
-        "- MORAL: the closing card line, written out.\n"
-        "- CTA: the closing line and the brand on the last frame, kept separate from the moral.\n"
+        "- BEATS: a numbered table — the visual action, the exact conversational Hinglish line "
+        "(written in Roman script) a character speaks on camera (or *silent*), and the seconds "
+        "that beat runs. Build a WATCH-TO-THE-END retention arc: (1) Open Loop + False Assumption at "
+        "0-5s, (2) Complication without spoiling the secret, (3) Mid-Reel Re-Hook raising stakes, "
+        "(4) Gut-Punch Reversal breaking the false assumption, (5) Full-Circle Spoken Payoff. Keep "
+        "subtext high—never let a character bluntly explain their feelings.\n"
+        "- MORAL: the closing card line, written in Hinglish or English (Roman script, <= 34 chars/line).\n"
+        "- CTA: the closing line and the brand on the last frame, kept separate from the moral "
+        "(Hinglish or English ONLY).\n"
         "- CLOSING VOICEOVER (the owner's standing rule, 2026-10-22): the reel's LAST beat must "
-        "carry a line SPOKEN IN THE SCENE — a character says it to camera, in Hindi, and it is "
-        "engaging, emotional and relatable: the thing the viewer carries away, said out loud, not "
+        "carry a line SPOKEN IN THE SCENE — a character says it to camera, in natural spoken Hinglish, "
+        "and it is engaging, emotional and relatable: the thing the viewer carries away, said out loud, not "
         "just read off a card. It is spoken by someone IN the scene (never a narrator, never a "
         "recorded voice laid over the film) and it is the last thing said. Write it as its own "
         "beat, in the beat table, with the seconds it runs.\n"
@@ -545,7 +545,7 @@ def _draft_script(idea: str, seconds: int = None) -> tuple:
     return text, used
 
 
-def write_script(idea: str, seconds: int = None) -> str:
+def write_script(idea: str, seconds: int = None, ref_brief: str = "") -> str:
     """Agent 1: idea -> a script that has been judged and rewritten before anything is filmed.
 
     The critique is the point of this function. The script used to be written once and read by
@@ -557,7 +557,7 @@ def write_script(idea: str, seconds: int = None) -> str:
     critic's gateway is down. What happened is left in LAST_CRITIQUE, and the pipeline writes it
     beside the script so the record survives the run."""
     global LAST_CRITIQUE
-    text, used = _draft_script(idea, seconds)
+    text, used = _draft_script(idea, seconds, ref_brief=ref_brief)
     cut = _script_complete(text)      # what was still missing after the one continuation call
 
     problems, rounds, by, outage = [], 0, "", ""
@@ -600,7 +600,7 @@ _SCHEMA = """{
   "music_want": "one of exactly: bright | playful | warm | neutral | tender | mournful | sombre — where this reel's score sits on the brightness scale. A comic reel is bright; a reel about loss is mournful.",
   "aspect": "9:16",
   "clips": [
-    {"idx": 0, "prompt": "a COMPLETE text-to-video prompt for ONE ~5s shot: the action + camera move in THIS shot. It will be sent to a frontier video site as-is, with 'world' prepended and 'style' appended automatically. Name ONE gentle camera move (slow push-in / pull-back / pan / drift). Never ask the shot to show text or a caption card, or to move the camera INTO a frame or object.", "dialogue": "the Hindi line a character SPEAKS ON CAMERA in this shot, or an empty string for a silent beat. This is written into the generation prompt so the clip's own audio carries it — there is no narration track added later."}
+    {"idx": 0, "prompt": "a COMPLETE text-to-video prompt for ONE ~5s shot: the action + camera move in THIS shot. It will be sent to a frontier video site as-is, with 'world' prepended and 'style' appended automatically. Name ONE gentle camera move (slow push-in / pull-back / pan / drift). Never ask the shot to show text or a caption card, or to move the camera INTO a frame or object.", "dialogue": "the conversational Hinglish line (written in Roman script, e.g. 'Dadi, yeh kya kar rahi ho?') a character SPEAKS ON CAMERA in this shot, or an empty string for a silent beat. Never Devanagari script."}
   ]
 }"""
 
@@ -790,13 +790,13 @@ def _char_clauses(world: str) -> list:
 FLASHBACK_WORDS = ("flashback", "flash-back", "flash back", "time jump", "years earlier",
                    "years ago", "in the past", "back then", "memory", "memories", "younger",
                    "young version", "as a child", "childhood")
+_FLASHBACK_RE = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in FLASHBACK_WORDS) + r")\b")
 
 
 def declares_flashback(text: str) -> bool:
     """Does this clip's own text say it happens in an earlier time? ("Back to present" does not —
     it is the RETURN from the jump, and marking it would move the exclusion onto the wrong clip.)"""
-    low = (text or "").lower()
-    return any(w in low for w in FLASHBACK_WORDS)
+    return bool(_FLASHBACK_RE.search((text or "").lower()))
 
 
 def _clip_lock(shot: dict, clip: dict, base: str = "") -> str:
@@ -1071,12 +1071,12 @@ def clip_prompts(shot: dict, site: str = "") -> list:
             # Differentiate third-person voiceover narration (where characters must NOT lip-sync)
             # from direct character dialogue (where on-camera character speaks with lip-sync).
             if _is_narration(says, c):
-                says = ('spoken as warm off-camera background voiceover narration in Hindi. '
+                says = ('spoken as warm off-camera background voiceover narration in natural Indian Hinglish. '
                         'The on-screen character does NOT speak or lip-sync; their lips remain '
                         'gently closed with a natural, subtle, thoughtful resting facial expression. '
                         'No mouth movement on camera. Spoken narration audio: ' + says)
             else:
-                says = ('the character speaks these words aloud in Hindi, on camera, with natural '
+                says = ('the character speaks these words aloud in natural Indian Hinglish, on camera, with natural '
                         'lip-sync — no narrator, no voiceover. They are SOUND the voice carries and '
                         'must never be written anywhere: ' + says)
         action = _no_text(_p)
@@ -1107,6 +1107,55 @@ def clip_prompts(shot: dict, site: str = "") -> list:
 CLIPS_MIN, CLIPS_MAX = 3, 6
 
 
+_SHOT_SIZES = (
+    ("closeup", ("close-up", "close up", "closeup", "macro", "tight shot")),
+    ("medium", ("medium shot", "medium view", "medium-shot", "waist-up", "two-shot")),
+    ("wide", ("wide shot", "wide view", "establishing", "full room", "full shot", "long shot")),
+)
+_CAM_MOVES = ("push-in", "push in", "pull-back", "pull back", "pan", "pans",
+              "drift", "drifts", "track", "tracks", "tracking", "tilt", "dolly")
+_GENERIC_FILLER = ("cutting-edge", "state-of-the-art", "in today's world",
+                   "breathtaking", "sleek design", "next-generation")
+
+
+def check_shot_variety(clips: list) -> list:
+    """Flag slideshow-like framing repetition, static camera overuse, and AI filler phrases
+    before a single video credit is committed."""
+    if not clips:
+        return []
+    warns, sizes, has_move, fillers = [], [], 0, []
+    for c in clips:
+        p = (c.get("prompt") or "").lower()
+        sz = next((k for k, keys in _SHOT_SIZES if any(w in p for w in keys)), None)
+        sizes.append(sz)
+        if any(re.search(rf"\b{re.escape(m)}\b", p) for m in _CAM_MOVES) and "static" not in p:
+            has_move += 1
+        for g in _GENERIC_FILLER:
+            if g in p and g not in fillers:
+                fillers.append(g)
+
+    known = [s for s in sizes if s]
+    if len(clips) >= 4 and known:
+        from collections import Counter
+        top_sz, top_n = Counter(known).most_common(1)[0]
+        if top_n / len(clips) > 0.6:
+            warns.append(f"shot-variety: '{top_sz}' framing dominates {top_n}/{len(clips)} clips — mix wide/medium/close-up")
+    run = 0
+    prev = None
+    for s in sizes:
+        run = (run + 1) if (s and s == prev) else (1 if s else 0)
+        prev = s
+        if run >= 3:
+            warns.append(f"shot-variety: 3+ consecutive '{s}' shots — alternate framing for rhythm")
+            break
+    if len(clips) >= 4 and (len(clips) - has_move) / len(clips) > 0.6:
+        warns.append(f"shot-variety: {len(clips) - has_move}/{len(clips)} clips lack camera motion "
+                     "(add slow push-in, pull-back, pan, or drift per WAVELENGTH §5)")
+    if fillers:
+        warns.append(f"shot-variety: generic AI filler words ({', '.join(fillers)}) — replace with concrete visual detail")
+    return warns
+
+
 def validate_plan(shot: dict, prompts: list = None) -> dict:
     """Lint the plan BEFORE a credit is spent on it (owner fix, 2026-10-14).
 
@@ -1134,6 +1183,20 @@ def validate_plan(shot: dict, prompts: list = None) -> dict:
                     "reel loses the one thing the plan was written to look like")
     if clips and not any((c.get("dialogue") or "").strip() for c in clips):
         warn.append("no clip speaks — the reel will have no narration")
+    # VIRAL DIALOGUE DENSITY: Emotional spoken lines drive retention & empathy on Indian Reels.
+    # Silent montage reels suffer flat retention, so warn early before spending generation credits.
+    speaking = [c for c in clips if (c.get("dialogue") or "").strip()]
+    total_dlg_words = sum(len((c.get("dialogue") or "").strip().split()) for c in speaking)
+    if len(clips) >= 4 and len(speaking) < 3:
+        warn.append(f"dialogue-density: only {len(speaking)}/{len(clips)} clips speak (need >= 3 for emotional retention)")
+    if len(clips) >= 4 and total_dlg_words < 35:
+        warn.append(f"dialogue-density: only {total_dlg_words} spoken words (aim for 45-85 Hindi words)")
+    silent_run = 0
+    for c in clips:
+        silent_run = 0 if (c.get("dialogue") or "").strip() else (silent_run + 1)
+        if silent_run >= 2:
+            warn.append("dialogue-density: 2+ consecutive silent clips risk viewer drop-off")
+            break
     # THE CLOSING VOICEOVER (the owner's standing rule, 2026-10-22): every reel ends on a line
     # SPOKEN IN THE SCENE — engaging, emotional, relatable. Not a card, not a narrator track: a
     # character says it to camera and it is the last thing said. Linted HERE, before a credit is
@@ -1152,6 +1215,7 @@ def validate_plan(shot: dict, prompts: list = None) -> dict:
             sim = len(w1 & w2) / len(w1 | w2)
             if sim > 0.65:
                 warn.append(f"consecutive clips {i} and {i+1} have high visual overlap ({sim:.0%}) — risk of visual freeze/redundancy")
+    warn.extend(check_shot_variety(clips))
     prompts = clip_prompts(shot) if prompts is None else prompts
     if len(prompts) != len(clips):
         bad.append(f"{len(prompts)} prompts built for {len(clips)} clips")
@@ -1188,16 +1252,16 @@ _PRESENTATION_SCHEMA = """{
     "visual_style": "the look, and it must read as ANIMATION (contain the words '3-D animation')",
     "transitions": "the transition language for THIS reel, chosen to differ from the prior reels listed below",
     "caption_style": "the card treatment — shape, tilt, ink, any device",
-    "font": "the Devanagari face and weight",
+    "font": "editorial, rounded, or serif (clean Roman Hinglish/English display face)",
     "narration": "who speaks and how — in-scene, spoken by a character (there is no narrator track)",
     "structure": "the shape, e.g. 'object-reveal -> montage -> gut-punch -> silent reunion'",
     "ending": "how it lands",
     "moral": "the moral in one line, English is fine here (this field is documentation, not on-screen text)",
     "motif": "the single recurring object or image",
-    "speed": 1.06
+    "speed": 1.0833
   },
   "captions": {
-    "font": "rounded or serif",
+    "font": "editorial, rounded, or serif",
     "hook":  {"lines": ["line one", "line two"]},
     "moral": {"lines": ["line one", "line two"]},
     "cta":   {"lines": ["line one"]}
@@ -1262,12 +1326,15 @@ def presentation(script: str, shot: dict, prior: list = None, brief: str = "") -
         f"{seen}\n\nProduce JSON with EXACTLY this shape:\n{_PRESENTATION_SCHEMA}\n\nRULES:\n"
         "- The caption cards are read on a phone, muted, in about three seconds each. Every "
         f"line must be under {CARD_CHARS} characters. One or two lines per card, never three.\n"
-        "- The hook and the moral cards are written in DEVANAGARI. The CTA may be Hinglish or "
-        "the brand name in Roman. Never English-only — see the audience rules above.\n"
+        "- The hook, moral and CTA cards MUST be in Hinglish (Roman-script Hindi) or English ONLY. "
+        "NEVER use Devanagari script anywhere on any card — we optimize for wide Indian & global reach.\n"
         f"- The CTA card carries the foundation's own address, {BRAND_URL}, spelled exactly "
         "like that. There is no other address — do not invent, shorten or guess one.\n"
-        "- 'hook' is the opening card (a question, a provocation, or the first line of the "
-        "story). 'moral' is the turn — it lands the point. 'cta' is the last card.\n"
+        "- 'hook' is the opening card (an unresolved contradiction, mystery count, or sharp "
+        "human curiosity gap that NEVER gives away the ending — force the viewer to watch till the "
+        "last second). 'moral' is the full-circle emotional payoff that echoes the hook with new "
+        "meaning and begs to be saved/shared. 'cta' pairs an emotional share/comment prompt (e.g. "
+        "'Call your elders tonight.' / 'Tag someone who needs this.') with " + BRAND_URL + ".\n"
         "- If the owner's brief above writes the hook or the moral in its own words, use THOSE "
         "words on the card, not your own version of them.\n"
         "- 'identity.visual_style' must state that this is 3-D animation. This is not optional.\n"
@@ -1365,18 +1432,20 @@ def presentation(script: str, shot: dict, prior: list = None, brief: str = "") -
 # in §4 belongs to one — so map it instead of failing a whole reel over wording. An unrecognised
 # answer falls back to the house default rather than costing the reel; the craft gate still sees
 # the face the identity claims.
-_FACE_CLASS = (("baloo", "rounded"), ("mukta", "rounded"), ("kohinoor", "rounded"),
-               ("rozha", "serif"), ("tiro", "serif"), ("sangam", "serif"))
+_FACE_CLASS = (("editorial", "editorial"), ("sf pro", "editorial"), ("avenir", "editorial"),
+               ("poppins", "editorial"), ("inter", "editorial"), ("baloo", "rounded"),
+               ("mukta", "rounded"), ("kohinoor", "editorial"),
+               ("rozha", "serif"), ("tiro", "serif"), ("sangam", "serif"), ("georgia", "serif"))
 
 
 def _font_class(raw) -> str:
     s = str(raw or "").strip().lower()
-    if s in ("rounded", "serif"):
+    if s in ("editorial", "rounded", "serif"):
         return s
     for face, cls in _FACE_CLASS:
         if face in s:
             return cls
-    return "rounded"
+    return "editorial"
 
 
 # nukta (the dot that turns क/ख/ज/फ into क़/ख़/ज़/फ़) and the zero-width joiners — stripped for
@@ -1399,23 +1468,16 @@ def _spelling_variants(lines) -> list:
 
 
 _CAPTION_JUDGE = (
-    "You are a Hindi copy editor for a short vertical film. You did NOT write these caption "
-    "cards. Judge them the way a native speaker watching on a phone, muted, would — then fix them. "
+    "You are a Hinglish and English copy editor for a short vertical film. You did NOT write these caption "
+    "cards. Judge them the way an Indian or global mobile viewer watching muted would — then fix them. "
     "Each card is one glance, about three seconds.\n"
     "Work LINE BY LINE, and give every single line of every card its own verdict before you "
-    "finish. A line you did not consciously pass is a line you did not check — and the defect this "
-    "exists to catch is one that hides in a line that LOOKS fine at a glance.\n"
-    "For each line, in this order:\n"
-    "- GRAMMAR AND REGISTER: would a Hindi speaker actually say and write this? Verb agreement, "
-    "gender, case, idiom. A verbless fragment is wrong. So is a verb inflected for the wrong "
-    "gender or number — a respectful-plural ending on a feminine singular noun is exactly that.\n"
-    "- CONSISTENCY: one reel, one spelling. The same word written two ways in one reel reads as "
-    "carelessness, not as two words.\n"
-    "- MEANING: every card carries ONE beat of the script you are given. Does the card say that "
-    "beat, in that spirit? Where the script writes the beat in English, the card is a translation "
-    "of it, not a new line — a card that quietly changes the claim is wrong even when its Hindi is "
-    "flawless.\n"
-    "- NATURALNESS: would a reader wince? Fix it if so.\n"
+    "finish:\n"
+    "- SCRIPT & AUDIENCE RULE: every card MUST be in clean Hinglish (Roman script) or English ONLY — "
+    "zero Devanagari characters. Convert any Devanagari into crisp, natural Hinglish.\n"
+    "- GRAMMAR AND PUNCH: smooth conversational Hinglish or sharp English framing. No clunky literal phrasing.\n"
+    "- CONSISTENCY: one reel, one Roman spelling style (e.g. 'nahi' everywhere, not mixed 'nahi'/'nahin').\n"
+    "- MEANING: every card carries ONE beat of the script you are given.\n"
     "Then return the corrected cards. Every problem you name must be VISIBLY fixed in the cards "
     "you return, and every line you changed must appear in problems.\n"
     "Do not touch the 'font' field.\n"
@@ -1520,16 +1582,19 @@ def publishing_copy(facts: dict) -> dict:
         f"CAPTION CARDS:\n{json.dumps(facts.get('cards') or {}, ensure_ascii=False)}\n\n"
         f"WHAT IT IS (from the shot plan):\n{facts.get('plan', '')}\n\n"
         f"Produce JSON with EXACTLY this shape:\n{_PUBLISHING_SCHEMA}\n\nRULES:\n"
-        "- Devanagari Hindi is the language of the audience. The titles, the caption and the "
-        "description are in Hindi (a Roman brand name or hashtag is fine inside Hindi text).\n"
+        "- HINGLISH OR ENGLISH ONLY: All titles, captions, youtube_description, tags, keywords, and "
+        "hashtags MUST be written in Hinglish or English ONLY (Roman script — NEVER Devanagari script). "
+        "Aim for broad Indian & global audience reach and natural search terms people type in English/Hinglish.\n"
         "- 'youtube_title' front-loads what someone would actually TYPE to find this; keep it "
         "under 90 characters.\n"
         "- 'caption' MUST begin with the opening card's FIRST line VERBATIM, then a blank line, "
         "then the body. The profile grid shows the first line, so it has to be the reel's own "
         "promise. Do not copy the line numbers or join the lines together.\n"
-        "- The caption body: 2-4 short paragraphs or bullets drawn from the reel's actual lines, "
-        "then the moral, then ONE question that invites a comment, then the foundation's address "
-        f"{BRAND_URL} — spelled exactly like that, no other address, never invented or shortened.\n"
+        "- The caption body: write a tight, emotionally gripping 2-4 line micro-story in Hinglish "
+        "or English that deepens the open loop without spoiling the ending right away, delivers the "
+        "moral line, asks ONE deeply relatable comment/share question (e.g. inviting people to tag "
+        "their parents or share a memory), then ends cleanly on "
+        f"{BRAND_URL} — spelled exactly like that, no other address.\n"
         "- 'tags' and 'keywords' are comma-separated, 10-14 entries, covering what this reel is "
         "about in the words people search. 'hashtags' is 12-15 hashtags, #-prefixed.\n"
         "- Say only what the reel says. Never a statistic, a claim, a date or a promise that is "
@@ -1552,10 +1617,11 @@ def publishing_copy(facts: dict) -> dict:
 
 
 def _publishing_selfcheck(obj: dict, hook: str = "") -> bool:
-    """OFFLINE contract for publishing_copy(). A sheet with no hook line, a hallucinated address
-    or no hashtags is worse than no sheet — it would go out. Asserted here, where it is free."""
+    """OFFLINE contract for publishing_copy(). A sheet with no hook line, a hallucinated address,
+    Devanagari script, or too few hashtags is rejected before shipping."""
     for k in ("youtube_title", "caption", "youtube_description", "tags", "keywords", "hashtags"):
         assert isinstance(obj.get(k), str) and obj[k].strip(), f"publishing: missing '{k}'"
+        assert not _DEVA.search(obj[k]), f"publishing: '{k}' must be Hinglish/English only (no Devanagari)"
     if hook:
         assert obj["caption"].strip().startswith(hook.strip()), \
             "publishing: the caption must open with the reel's own hook line, verbatim"
@@ -1656,7 +1722,7 @@ def _presentation_selfcheck(obj: dict) -> bool:
         "would make the craft gate check this reel against the wrong medium")
     caps = obj.get("captions")
     assert isinstance(caps, dict), "presentation: no captions object"
-    assert caps.get("font") in ("rounded", "serif"), \
+    assert caps.get("font") in ("editorial", "rounded", "serif"), \
         f"captions.font must be a known face, got {caps.get('font')!r}"
     for kind in CARD_KINDS:
         card = caps.get(kind)
@@ -1667,11 +1733,11 @@ def _presentation_selfcheck(obj: dict) -> bool:
             assert len(ln) <= CARD_HARD, \
                 f"'{kind}' line is {len(ln)} chars (> {CARD_HARD}, asked for {CARD_CHARS}) — " \
                 f"the card cannot hold it: {ln!r}"
-    # WAVELENGTH.md: Devanagari carries the hook and the moral. The CTA may be Roman.
-    for kind in ("hook", "moral"):
+    # Hinglish / English ONLY across all cards (Roman script — zero Devanagari).
+    for kind in CARD_KINDS:
         lines = " ".join(caps[kind]["lines"])
-        assert _DEVA.search(lines), \
-            f"'{kind}' must be in Devanagari (WAVELENGTH.md audience rules), got {lines!r}"
+        assert not _DEVA.search(lines) and any(c.isascii() and c.isalpha() for c in lines), \
+            f"'{kind}' must be in Hinglish or English (Roman script, no Devanagari), got {lines!r}"
     return True
 
 
@@ -1910,6 +1976,8 @@ if __name__ == "__main__":
         assert declares_flashback("Back to present day.") is False, \
             "'back to present' is the RETURN from the jump — marking it moves the exclusion " \
             "onto the wrong clip"
+        assert declares_flashback("In the pastel-lit living-room.") is False, \
+            "substring 'in the past' inside 'in the pastel-lit' must not falsely trigger flashback"
         # …and so must the medium requirement. When the guarantees alone nearly fill the box the
         # old trim dropped the lead WHOLE — MEDIUM_REQUIREMENT, the rule that the frame is 3-D at
         # all, went with it and the clip was free to render photoreal. The lead has a floor now.
@@ -1938,6 +2006,11 @@ if __name__ == "__main__":
         _stripped = [p.replace(MEDIUM_REQUIREMENT, "", 1) for p in clip_prompts(_shot)]
         assert any("medium" in b for b in validate_plan(_shot, _stripped)["bad"]), \
             "the lint must catch a prompt that lost the 3-D rule — otherwise it is decoration"
+        _flat_clips = [{"idx": i, "prompt": "Close-up of Dadaji sitting still, static camera, breathtaking room."}
+                       for i in range(4)]
+        _sv = check_shot_variety(_flat_clips)
+        assert any("consecutive" in w for w in _sv) and any("motion" in w for w in _sv) and any("filler" in w for w in _sv), \
+            f"shot variety must catch repeated close-ups, static camera, and filler: {_sv}"
 
         # --- the SITE SHAPE: same words, written the way Vids and Flow read a prompt ---------
         # Vids and Flow are both Veo 3.1 and the waterfall's two primaries, so they get a
@@ -2028,25 +2101,25 @@ if __name__ == "__main__":
                  "structure": "tin -> memory -> turn -> quiet ending", "ending": "silent hold",
                  "moral": "the tin was never about the coins", "motif": "a rusted tin"}
             d.update(ident_over or {})
-            c = {"font": "rounded",
-                 "hook": {"lines": ["वो डिब्बा क्यों छुपा रखा था?"]},
-                 "moral": {"lines": ["डिब्बे में सिक्के नहीं,", "यादें थीं।"]},
+            c = {"font": "editorial",
+                 "hook": {"lines": ["Woh dabba kyun chhupa rakha tha?"]},
+                 "moral": {"lines": ["Dabbe mein sikke nahi,", "yaadein thi."]},
                  "cta": {"lines": ["Standard Sunrise Foundation"]}}
             c.update(caps or {})
             return {"identity": d, "captions": c}
 
-        _BAD_CAP = {"font": "rounded", "hook": {"lines": ["ठीक"]},
-                    "moral": {"lines": ["ठीक"]}, "cta": {"lines": ["ठीक"]}}
+        _BAD_CAP = {"font": "editorial", "hook": {"lines": ["Theek hai"]},
+                    "moral": {"lines": ["Sahi baat"]}, "cta": {"lines": ["Theek hai"]}}
         _presentation_selfcheck(_ident())
-        print("OK: presentation() identity + cards pass their contract")
+        print("OK: presentation() identity + Hinglish/English cards pass their contract")
         # each of these is a real way a bad card reaches the owner's screen
         _bads = [
             ("overflowing line", _ident(caps=dict(_BAD_CAP,
-                                                  hook={"lines": ["य" * (CARD_HARD + 1)]}))),
+                                                  hook={"lines": ["x" * (CARD_HARD + 1)]}))),
             ("empty card", _ident(caps=dict(_BAD_CAP, hook={"lines": []}))),
             ("three-line card", _ident(caps=dict(_BAD_CAP,
-                                                 moral={"lines": ["एक", "दो", "तीन"]}))),
-            ("English-only hook", _ident(caps=dict(_BAD_CAP, hook={"lines": ["Why the tin?"]}))),
+                                                 moral={"lines": ["ek", "do", "teen"]}))),
+            ("Devanagari hook", _ident(caps=dict(_BAD_CAP, hook={"lines": ["वो डिब्बा क्यों?"]}))),
             ("unknown font", _ident(caps=dict(_BAD_CAP, font="comic-sans"))),
             ("photoreal declaration", _ident(ident_over={"visual_style":
                                                          "photorealistic warm documentary"})),
@@ -2058,9 +2131,9 @@ if __name__ == "__main__":
             except AssertionError:
                 continue
             raise AssertionError(f"presentation must reject a {why} — it would reach the screen")
-        # A line a shade over the ASK is not a defect: it wraps to a second visual line and still
-        # reads, and the model cannot count Devanagari glyphs anyway. Only a paragraph is rejected.
-        _soft = _ident(caps=dict(_BAD_CAP, hook={"lines": ["य" * (CARD_CHARS + 2)]}))
+        # English-only hook is explicitly valid for wider audience reach.
+        _presentation_selfcheck(_ident(caps=dict(_BAD_CAP, hook={"lines": ["Why the hidden tin?"]})))
+        _soft = _ident(caps=dict(_BAD_CAP, hook={"lines": ["x" * (CARD_CHARS + 2)]}))
         _presentation_selfcheck(_soft)
         print(f"OK: a card line up to {CARD_HARD} chars is tolerated (asked for {CARD_CHARS})")
 
@@ -2197,15 +2270,15 @@ if __name__ == "__main__":
 
         # presentation() must WRITE the corrected cards (layer 1 is a fix, not a flag) and must
         # fail OPEN when the judge cannot run — a caption review must never cost the reel.
-        _FIXED = dict(_ident()["captions"], hook={"lines": ["क्या आप उनका एक मिनट देंगे?"]})
+        _FIXED = dict(_ident()["captions"], hook={"lines": ["Kya aap unka ek minute denge?"]})
         def _stub_pres(msgs, **kw):
             if "CAPTION CARDS" in msgs[-1]["content"]:           # the judge's own call
-                return json.dumps({"problems": ["बनें -> बने"], "captions": _FIXED}), "stub"
+                return json.dumps({"problems": ["grammar fix"], "captions": _FIXED}), "stub"
             return json.dumps(_ident()), "stub"                  # the art director's call
         globals()["chat"] = _stub_pres
         try:
             assert presentation("script", _shot)["captions"]["hook"]["lines"] == \
-                ["क्या आप उनका एक मिनट देंगे?"], \
+                ["Kya aap unka ek minute denge?"], \
                 "presentation must ADOPT the corrected cards, not merely receive them"
             def _boom(msgs, **kw):
                 if "CAPTION CARDS" in msgs[-1]["content"]:
@@ -2245,7 +2318,7 @@ if __name__ == "__main__":
         # take the whole art direction with it — identity AND every card — and the reel was then
         # queued with no art direction at all.
         _long = json.loads(json.dumps(_ident()))
-        _long["captions"]["hook"]["lines"] = ["दादाजी रोज़ सुबह 5 बजे Good Morning भेजते हैं..."]
+        _long["captions"]["hook"]["lines"] = ["Dadaji roz subah 5 baje Good Morning message bhejte rehte hain..."]
         _n, _sent = {"n": 0}, []
         def _stub_retry(msgs, **kw):
             if "CAPTION CARDS" in msgs[-1]["content"]:
@@ -2279,8 +2352,8 @@ if __name__ == "__main__":
         # to the question the schema asked. presentation() maps it to the class the renderer knows;
         # _presentation_selfcheck stays strict, so only the mapping (not the contract) is lenient.
         for said, want in (("Baloo 2", "rounded"), ("Rozha One", "serif"), ("Mukta Vaani", "rounded"),
-                           ("Tiro Devanagari Hindi", "serif"), ("rounded", "rounded"),
-                           ("serif", "serif"), ("comic-sans", "rounded"), (None, "rounded")):
+                           ("SF Pro Display", "editorial"), ("rounded", "rounded"),
+                           ("serif", "serif"), ("comic-sans", "editorial"), (None, "editorial")):
             assert _font_class(said) == want, f"_font_class({said!r}) should be {want!r}"
         _mapped = _ident(caps=dict(_BAD_CAP, font="Baloo 2"))
         _mapped["captions"]["font"] = _font_class("Baloo 2")
@@ -2313,34 +2386,35 @@ if __name__ == "__main__":
 
         # the publishing sheet's contract: a sheet that would go out must open on the reel's own
         # hook line and carry the foundation's real address — never an invented one.
-        _sheet = {"youtube_title": "दादाजी की 4 बातें", "youtube_title_alt": "अकेले दादाजी",
-                  "caption": f"अस्सी की उम्र में मैंने ये बातें सीखीं…\n\n{BRAND_URL}\n",
-                  "youtube_description": "एक अकेले दादाजी की कहानी",
-                  "tags": "a, b", "keywords": "a, b",
+        _sheet = {"youtube_title": "Dadaji Ki 4 Baatein", "youtube_title_alt": "Akele Dadaji",
+                  "caption": f"80 ki umar mein maine yeh baatein seekhi...\n\n{BRAND_URL}\n",
+                  "youtube_description": "Ek akele dadaji ki heartwarming kahani",
+                  "tags": "dadaji, hinglish emotional reel", "keywords": "hinglish story, elderly care",
                   "hashtags": " ".join(f"#h{i}" for i in range(12))}
-        _publishing_selfcheck(_sheet, "अस्सी की उम्र में मैंने ये बातें सीखीं…")
-        for _bad in ({**_sheet, "caption": _sheet["caption"].replace("अस्सी", "पचास")},
-                     {**_sheet, "caption": f"जुड़िये standardsunrise.org पर\n"},
+        _publishing_selfcheck(_sheet, "80 ki umar mein maine yeh baatein seekhi...")
+        for _bad in ({**_sheet, "caption": _sheet["caption"].replace("80", "50")},
+                     {**_sheet, "caption": f"Join standardsunrise.org today\n"},
+                     {**_sheet, "youtube_title": "दादाजी की बातें"},
                      {**_sheet, "hashtags": "#one #two"},
                      {**_sheet, "youtube_title": "  "}):
             try:
-                _publishing_selfcheck(_bad, "अस्सी की उम्र में मैंने ये बातें सीखीं…")
+                _publishing_selfcheck(_bad, "80 ki umar mein maine yeh baatein seekhi...")
             except AssertionError:
                 continue
             raise AssertionError(f"publishing_sheet accepted a sheet it must refuse: {_bad}")
-        print("OK: a publishing sheet must open on the reel's own hook and the real address")
+        print("OK: a publishing sheet must open on the reel's own Hinglish/English hook, use Hinglish/English only, and carry the real address")
         # a hook card split over two lines: the caption must open on the FIRST line (the one the
         # profile grid shows) — the check must not demand a join of the two that is not a line.
-        _two = {"youtube_title": "दादाजी की धीमी चाल", "youtube_title_alt": "धीमी चाल",
-                "caption": f"बच्चे दादाजी की धीमी चाल पर हँस रहे थे...\n\n{BRAND_URL}\n",
-                "youtube_description": "एक धीमी चाल की कहानी",
-                "tags": "a, b", "keywords": "a, b",
+        _two = {"youtube_title": "Dadaji Ki Dheemi Chaal", "youtube_title_alt": "Slow Walk",
+                "caption": f"Bacche dadaji ki dheemi chaal par hass rahe the...\n\n{BRAND_URL}\n",
+                "youtube_description": "Ek dheemi chaal ki kahani",
+                "tags": "dadaji, family values", "keywords": "hinglish reels, respect elders",
                 "hashtags": " ".join(f"#h{i}" for i in range(12))}
-        _publishing_selfcheck(_two, "बच्चे दादाजी की धीमी चाल पर हँस रहे थे...")
-        for _bad in ({**_two, "caption": "फिर दीवार पर एक फ़ोटो दिखी।\n\n" + BRAND_URL},
-                     {**_two, "caption": _two["caption"].replace("धीमी चाल", "तेज़ चाल")}):
+        _publishing_selfcheck(_two, "Bacche dadaji ki dheemi chaal par hass rahe the...")
+        for _bad in ({**_two, "caption": "Phir deewar par ek photo dikhi.\n\n" + BRAND_URL},
+                     {**_two, "caption": _two["caption"].replace("dheemi chaal", "tez chaal")}):
             try:
-                _publishing_selfcheck(_bad, "बच्चे दादाजी की धीमी चाल पर हँस रहे थे...")
+                _publishing_selfcheck(_bad, "Bacche dadaji ki dheemi chaal par hass rahe the...")
             except AssertionError:
                 continue
             raise AssertionError(f"publishing_sheet accepted a sheet it must refuse: {_bad}")
@@ -2462,6 +2536,20 @@ if __name__ == "__main__":
         finally:
             globals()["chat"] = _orig_chat3
             globals()["_file_script_lessons"] = _orig_file
+        vd_plan = {
+            "title": "Silent Montage",
+            "world": "Quiet sunlit kitchen",
+            "style": "3-D animation",
+            "clips": [
+                {"idx": 0, "prompt": "Wide shot slow push-in on kitchen", "dialogue": ""},
+                {"idx": 1, "prompt": "Medium shot tilt across counter", "dialogue": ""},
+                {"idx": 2, "prompt": "Close-up pan on steel tiffin", "dialogue": ""},
+                {"idx": 3, "prompt": "Tracking shot hands packing", "dialogue": "अब सब ठीक है।"},
+            ],
+        }
+        vd_res = validate_plan(vd_plan)
+        assert any("dialogue-density" in w for w in vd_res["warn"]), \
+            f"expected dialogue-density warning on mostly silent plan, got {vd_res}"
         print("OK: the script is written, judged against STORY.md, rewritten, and finished — and a "
               "critic that is down costs the reel nothing")
         raise SystemExit(0)

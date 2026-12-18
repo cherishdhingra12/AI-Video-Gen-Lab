@@ -106,7 +106,7 @@ def _spoken_lines(script: str) -> list[tuple[str, str | None]]:
             continue
         if text.startswith("|"):
             parts = [p.strip() for p in text.split("|") if p.strip()]
-            if len(parts) >= 3 and ("visual" in text.lower() or "हिन्दी" in text.lower()):
+            if len(parts) >= 3 and any(h in text.lower() for h in ("visual", "hinglish", "dialogue", "spoken", "हिन्दी")):
                 continue
             if len(parts) >= 3:
                 d_cell = parts[2] if len(parts) >= 3 else parts[1]
@@ -149,6 +149,7 @@ def _beats_swappable(script: str) -> bool:
         return False
     turn_words = ("but", "then", "suddenly", "until", "when", "because", "so", "yet", "however",
                   "except", "still", "meanwhile", "after", "before", "while", "where",
+                  "lekin", "par", "magar", "achanak", "tabhi", "kyunki", "isliye", "phir", "jab", "tab", "badal",
                   "फिर", "लेकिन", "मगर", "अचानक", "तभी", "जब", "तब", "क्योंकि", "इसलिए", "बदल")
     lines = [b.strip() for b in beats.splitlines() if b.strip() and not b.strip().startswith("|-") and b.strip() != "|"]
     if len(lines) < 2:

@@ -297,6 +297,9 @@ class LocalBrain:
             # the facts of this generation, durable — so the brain remembers what it shipped
             fact = {"when": time.strftime("%Y-%m-%d %H:%M"), "reel": name, "layers": lay,
                     "final": os.path.basename(final) if final else None,
+                    "duration_s": (round(qc._duration(final), 2) if final else None),
+                    "fps": (qc._fps(final) if final and hasattr(qc, "_fps") else None),
+                    "silent_clips": max(0, len(lay.get("clips") or []) - len(lay.get("narration") or [])),
                     "qc": (self.st.qc_verdicts(name)[0]["ok"] if self.st.qc_verdicts(name) else None)}
             self.st.log_event("generation", json.dumps(fact, ensure_ascii=False))
             filed = []
@@ -437,6 +440,70 @@ class LocalBrain:
             "title": "Heal peripheral anomalies via zero-credit smart punch-in / crops instead of re-rendering",
             "why": "Extra digits or frame-edge boundary artifacts should be healed via 1.1x punch-in or crop in assembly rather than wasting 30 credits on a re-render.",
             "tier": "judgment",
+            "severity": "publish-gate",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "native-fps-no-judder",
+            "title": "Preserve 1:1 native FPS * pace output cadence (24 fps * 1.0833 -> 26 fps)",
+            "why": "Encoding 24 fps clips to 30 fps inserts 6 duplicated frames/sec causing visible motion judder. Output FPS must equal round(src_fps * speed).",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "asr-backed-voice-trim",
+            "title": "Confirm soft-spoken dialogue via Whisper ASR before skipping voice trim and EQ",
+            "why": "Veo 3.1 Lite dialogue can sit at 18-28 dB dynamic range, below a 30 dB loudness threshold. ASR confirmation unlocks tight trimming and vocal clarity EQ.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "silent-beat-max-32",
+            "title": "Cap oversized (>5.5s) silent B-roll clips at 3.2s during assembly",
+            "why": "Unchecked 8s wordless B-roll stalls Reels retention; keeping the middle 3.2s preserves atmosphere while maintaining snappy pacing.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "viral-dialogue-density",
+            "title": "Enforce emotional dialogue density (>=3 speaking clips, >=35 words, no 2+ consecutive silent beats)",
+            "why": "Silent montages flatten emotional engagement on Instagram Reels; dialogue density must be linted in validate_plan() before spending credits.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "editorial-captions-and-subs",
+            "title": "Render borderless white Hinglish/English typography over radial scrim plus burned spoken subtitles",
+            "why": "Opaque boxes feel dated; borderless crisp typography over radial glow with synced lower-third Hinglish subtitles boosts completion and mute-viewer comprehension across wide audiences.",
+            "tier": "film",
+            "severity": "publish-gate",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "hinglish-audience-language",
+            "title": "Use Hinglish for reel dialogues/subtitles and Hinglish or English only for hooks, descriptions, hashtags and keywords",
+            "why": "Owner directive 2026-12-18: Roman-script Hinglish and English maximize pan-Indian and global audience reach instead of restricting to Devanagari Hindi.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "viral-retention-arc",
+            "title": "Engineer every script, hook, card and caption to pull viewers to 100% completion via open loops, delayed reveal, subtext, and full-circle payoff",
+            "why": "Owner directive 2026-12-18: early spoilers and literal exposition drop watch time. Open an unresolved curiosity gap in 1.5s, deepen tension mid-reel, withhold the emotional twist until final beats, and close full-circle so viewers watch to the end and share.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "music-viral-semantic-match",
+            "title": "Score background tracks by semantic mood, tempo/instrumentation fit, and viral traction alongside spectral brightness",
+            "why": "Spectral brightness alone once put a 185-BPM festival tabla solo behind an emotional grandmother reel. Match melody mood, penalize solo percussion on emotional stories, and rank YouTube candidates by viral views.",
+            "tier": "film",
             "severity": "publish-gate",
             "source": "owner-standing-rule",
         },
@@ -1047,6 +1114,10 @@ def main(argv):
                     print(f"[brain] git sync: {res.get('reason')}")
             else:
                 print(f"[brain] git sync error: {res.get('error')}")
+        elif cmd == "studio":
+            import studio
+            port = next((int(a) for a in argv[1:] if a.isdigit()), 4750)
+            studio.serve(port=port, open_browser=("--no-open" not in argv))
         elif cmd == "--json":
             print(json.dumps(b.report(), indent=2))
         else:

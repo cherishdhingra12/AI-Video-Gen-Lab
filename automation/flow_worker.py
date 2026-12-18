@@ -21,12 +21,15 @@ from state import State
 
 def exec_js(js_code: str) -> str:
     escaped_js = js_code.replace('\\', '\\\\').replace('"', '\\"')
+    pin = os.environ.get("FLOW_PROJECT_URL", "project/")
     apple_script = f'''
     tell application "Google Chrome"
         repeat with w in windows
             repeat with t in tabs of w
-                if (URL of t) contains "project/" then
-                    return execute t javascript "{escaped_js}"
+                if (URL of t) contains "{pin}" then
+                    try
+                        return execute t javascript "{escaped_js}"
+                    end try
                 end if
             end repeat
         end repeat
@@ -65,6 +68,51 @@ def get_posters() -> list:
     except Exception:
         return []
 
+def ensure_settings(outputs: str = "x1", model: str = "Veo 3.1 - Lite"):
+    """Self-heal Flow generation controls before submitting prompts so x2/wrong-model credits are never burned."""
+    dismiss_modals()
+    js_chk = f'''(function(){{
+        const body = document.body.innerText || "";
+        const wantOut = {json.dumps(outputs)};
+        const wantMod = {json.dumps(model)};
+        return JSON.stringify({{
+            ok_out: body.includes(wantOut),
+            ok_mod: body.includes(wantMod)
+        }});
+    }})()'''
+    try:
+        cur = json.loads(exec_js(js_chk))
+        if cur.get("ok_out") and cur.get("ok_mod"):
+            return
+    except Exception:
+        return
+    # Open Flow settings pill (shows model / x1-x4 pill in bottom bar) and enforce x1 + Lite
+    js_open = '''(function(){
+        const els = Array.from(document.querySelectorAll("button, [role='button']"));
+        const pill = els.find(el => /Veo\\s*3\\.1/i.test(el.innerText || "") || /\\bx[1-4]\\b/.test(el.innerText || ""));
+        if (pill) { pill.click(); return "opened"; }
+        return "no_pill";
+    })()'''
+    if "opened" not in exec_js(js_open):
+        return
+    time.sleep(0.7)
+    js_pick = f'''(function(){{
+        const c = document.querySelector(".cdk-overlay-container") || document.body;
+        const hits = [];
+        for (const el of c.querySelectorAll("button, [role='option'], [role='menuitem'], [role='tab'], div, span")) {{
+            const t = (el.innerText || "").trim();
+            if (t === {json.dumps(outputs)} || t === {json.dumps(model)}) {{
+                el.click();
+                hits.push(t);
+            }}
+        }}
+        return hits.join(",") || "unchanged";
+    }})()'''
+    print(f"  [Flow Worker] settings check -> {exec_js(js_pick)}")
+    time.sleep(0.4)
+    exec_js('document.body.click()')
+
+
 def submit_prompt(prompt: str) -> bool:
     dismiss_modals()
     js_type = f'''(function(){{
@@ -82,7 +130,8 @@ def submit_prompt(prompt: str) -> bool:
     
     time.sleep(1.2)
     js_click = '''(function(){
-        const btn = document.querySelector(".generate-icon-button");
+        const btn = document.querySelector(".generate-icon-button") ||
+                    document.querySelector('button[aria-label="Start generation"]');
         if (btn && !btn.disabled) {
             btn.click();
             return "clicked";
@@ -271,6 +320,7 @@ def download_poster(poster_src: str, dest: str, timeout: float = 60.0) -> str:
 
 def run_pipeline(project: str = "javni-ki-dhun"):
     ensure_in_project()
+    ensure_settings("x1", "Veo 3.1 - Lite")
     st = State()
     clips = st.project_clips(project)
     

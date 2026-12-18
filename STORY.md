@@ -14,21 +14,21 @@ a half whether to keep watching. Every rule below exists because a reel we shipp
 
 ---
 
-## 1. The hook owns the first 1.5 seconds
+## 1. The hook owns the first 1.5 seconds (and must stay UNCLOSED until the end)
 
-The first thing on screen and the first line spoken must open a gap the viewer needs closed. Three
-shapes work:
+The first thing on screen and the first line spoken must open an **unresolved curiosity gap** — a question the viewer literally *cannot close* without watching to the final 5 seconds. Three shapes work:
 
-- **A number that does not add up** — "5 बजे सुबह 'Good Morning' भेजते हैं… जवाब कोई नहीं देता।"
-- **An object that makes no sense yet** — a jar of unopened biscuit packets, a drawer of handwritten lists.
-- **A question about a person, with an image behind it** — not a question about the video.
+- **A contradiction or mystery number** — `"Dadaji roz subah 5 baje Good Morning bhejte hain... par jab tak unka beta jawab nahi deta?"` or `"Ek boodha darzi roz ek hi purana kapda kyun sil raha hai?"`
+- **A misleading domestic behavior (False Assumption)** — show an action that looks weird, stubborn, or funny at `0s`, hiding a heartbreaking love reveal until Beat 4.
+- **An intimate unanswered question about a person** — anchored to a vivid, physical object in frame.
 
-**Banned openings.** No preface, no greeting, no announcement of what is coming, no summary of the
-lesson, no title card before the hook. These are throat-clearing and they cost the reel its reach:
+**CRITICAL RETENTION RULE — Never solve the mystery early:** Do NOT explain *why* in Beat 1 or Beat 2. Withhold the real reason until the second half / final 2 beats so curiosity pulls the viewer all the way through.
 
-> ✗ "अस्सी की उम्र में मैंने ये बातें सीखीं…" — this announces a list. No image, no question.
-> ✗ "80 की उम्र में दादी की लिस्ट में क्या था?" — a contents page, not a curiosity gap.
-> ✓ "दादाजी रोज़ सुबह 5 बजे 'Good Morning' भेजते हैं… जवाब कोई नहीं देता।"
+**Banned openings.** No preface, no greeting, no announcement of what is coming, no summary of the lesson, no title card before the hook. These are throat-clearing and they cost the reel its reach:
+
+> ✗ "80 ki umar mein maine yeh baatein seekhi..." — announces a list; zero mystery.
+> ✗ "Aaj hum ek buzurg ki kahani dekhenge..." — throat-clearing narration; instant swipe.
+> ✓ "Dadi roz 4 tiffin kyun pack karti hain? Ghar mein toh koi rehta hi nahi." — opens an unclosed loop inside 1.5 seconds.
 
 The hook is one beat. Do not spend two on it.
 
@@ -39,17 +39,19 @@ below govern everything the brief leaves free. (This rule exists because the fir
 critic spent both its rewrites fighting a brief-mandated hook card — its findings were correct
 about the sentence and useless to the reel.)
 
-## 2. A list is not a story
+## 2. A list is not a story — Watch-Through Retention Arc
 
-Every beat must be **caused by, or complicate,** the beat before it. The test: if two beats could be
-swapped with no loss, they are not beats — they are items, and the reel is a listicle.
+Every beat must pull the viewer into the NEXT beat using **"But / Therefore"** tension (never passive *"And then... And then..."*). Test every transition: if beat 2 and beat 3 can be swapped, viewers swipe away at second 7.
 
-- **Required: the turn.** Past the middle, a reversal, a reveal, or a fact that changes what the
-  earlier beats meant. A reel with no turn is a montage.
-- **Escalation, not repetition.** Four parallel joyful things is a shrug. Send → no reply → worry →
-  drive over → the phone was dead → the replies flood in: that is a story, and it pays off the hook.
-- The last beat is the one the whole reel was built for. It is never cut, never rushed, and never
-  swapped with anything else.
+Design every reel around a **5-Beat Watch-To-The-End Engine**:
+1. **Beat 1 — The Open Loop (`0–5s`)**: Hook + concrete visual contradiction. Establish a plausible *false assumption* so viewers think they know what's happening.
+2. **Beat 2 — Complication & Private Cost (`5–11s`)**: Deepen the puzzle with quiet sacrifice (trembling hands hiding pain, skipped meal, folded receipt, counting coins) without revealing the secret.
+3. **Beat 3 — Mid-Reel Retention Re-Hook (`11–18s`)**: Right where short-form attention drops, introduce an unexpected micro-twist or confrontation (`"Lekin aapke paas toh..."`, a closed door, a missed call, an unasked question) that raises the emotional stakes.
+4. **Beat 4 — The Gut-Punch Reveal (`18–24s`)**: Shatter the false assumption. The viewer suddenly realizes what Beat 1's odd object/action *actually* meant emotionally.
+5. **Beat 5 — Full-Circle Soul Payoff (`24–30s`)**: Callback to Beat 1's exact image/line, flipped in meaning. One deeply human, vulnerable closing line spoken *to camera*, earning an immediate emotional lump in the throat, save, or forward.
+
+- **Escalation, not repetition.** Send → no reply → worry → drive over → dead battery → replies flood in: that is a retention arc that pays off the opening hook at the last second.
+- The last beat is the one the whole reel was built for. Never cut, rush, or flatten it.
 
 ## 3. One concrete thing that survives
 
@@ -62,19 +64,20 @@ exactly **seven** unopened packets.
 - Abstractions do not survive: "खुशियों भरी जीतें", "प्यार", "अपनापन" are nothing to look at.
 - If nothing in the script could be named after watching it, the script has no centre. Add one.
 
-## 4. Dialogue is what a person says out loud
+## 4. Subtext Dialogue — what people hide behind ordinary words
+
+Do NOT have characters bluntly announce how sad or lonely they feel ("Main bahut akela hoon"). Deep emotion comes from **subtext**: an elder pretending everything is fine while an object betrays the truth; love expressed through everyday rituals, cracked teasing, or half-swallowed honesty.
 
 Lines are spoken on camera by a character, to someone who is in the room, with a reason to say *it
 now*. That is the whole register test.
 
-- **Everyday Hindi, short clauses, natural Hinglish.** How a grandmother actually talks.
-- **Never literary or Sanskritised.** Never an epigram, never a proverb-quote, never a life-lesson
-  spoken aloud — the moral belongs on the card (`WAVELENGTH.md` §2), so no character announces it.
-- **No forced loanwords.** A word nobody says in that room clangs: "री-सेट" in a line about memories
-  is written Hindi, not speech.
-- **Silence beats a bad line.** If a beat does not need words, leave it silent rather than fill it.
+- **Everyday Hinglish, short clauses, Roman script.** Write how a grandmother and her family actually talk — natural Hindi + English in clean Roman script (never Devanagari). Use short, breathless conversational phrasing (`"Are beta, bas thoda sa kaam tha..."`, `"Phone silent pe tha kya?"`).
+- **Never literary or preachy.** Never an epigram, lecture, or fortune-cookie wisdom mid-story.
+- **Emotional contrast beats melodrama.** Quiet warmth paired with an unspoken sacrifice breaks hearts faster than shouting or crying.
+- **No forced loanwords.** Write natural speech real Indian families say aloud.
+- **Silence beats a bad line.** Hold an expressive 1–2s look only when the visual speaks volumes — otherwise keep dialogue rhythm alive so the story pulls forward.
 
-**The word budget is arithmetic, and it is a rule.** Spoken Hindi runs about **2.2 words a second**
+**The word budget is arithmetic, and it is a rule.** Spoken Hinglish runs about **2.2 words a second**
 inside a generated clip. A clip is ~10s and carries 6–9s of speech:
 
 | Speech in the shot | Words the line should be |
@@ -88,26 +91,15 @@ A 5-word line leaves dead air the edit cannot fix. A 40-word line cannot be said
 the words. A reel that speaks everywhere needs roughly **60–85 words of dialogue in total** for
 30–40 seconds.
 
-## 5. The moral is earned, one line, and not a question
+## 5. The moral is earned, full-circle, and share-worthy
 
 The last *spoken* line carries the reveal — the meaning lands in the story, out of a character's
-mouth. The card then states it plainly.
+mouth. The Moral card then reframes the opening hook in one razor-sharp line that hits home.
 
-- **One line. True. Earned by what we just watched.** Not a platitude ("सपनों की कोई उम्र नहीं होती"
-  over a reel that never showed a dream being doubted).
-- **A card that asks the viewer something is a call to action wearing a moral's clothes.** "पूछिए,
-  आपके घर के बुज़ुर्गों की इच्छा क्या है?" is a CTA. It belongs in the caption and the NGO card, not
-  in place of the moral.
-- If the moral is unsupported by the story — nobody shared anything, nobody doubted anything — the
-  story is wrong, not the card.
-- **A moral the brief dictates is not yours to replace.** If the story cannot earn it, change the
-  STORY until it does (§1, "The IDEA is the client") — that is the work, and it is the whole
-  difference between a moral that lands and one that is read out.
-- **If the brief's own moral-card line contains a question, keep it.** (Owner ruling, 2026-10-19,
-  on the दादी bucket-list brief.) The two bullets above still describe how a moral is written when
-  it is ours to write; when the client mandated the words — question included — the critic may
-  note the shape once but must not treat it as a rewrite target. Fighting the brief's own line is
-  correct criticism and useless to the reel.
+- **One line. True. Earned by what we just watched.** Zero clichés or generic quotes.
+- **The Share-Trigger Test:** Does the payoff line make the viewer feel a tight throat and think *"I need to send this to Mummy/Papa/Dadi right now"*? If not, sharpen the emotional truth until it stings gently.
+- **Full-Circle Callback:** Echo the exact object/mystery from Beat 1 so the ending locks shut like a key.
+- **A card that asks the viewer something is a call to action wearing a moral's clothes.** Save questions like `"Aapne aakhiri baar apne parents ko kab call kiya?"` for the CTA card and caption — never replace the Moral with a question unless the client brief explicitly mandated one.
 
 ## 6. Never the same reel twice
 

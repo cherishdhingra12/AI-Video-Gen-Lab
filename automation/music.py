@@ -20,6 +20,7 @@ and restated 2026-10-08): quality first, source logged in LIBRARY.md so it is ne
     python3 music.py --find "mournful evening bansuri"     # search + add to the library
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -116,13 +117,63 @@ def _mean_db(x):
         return -99.0
     return float(20 * np.log10(max(float(np.sqrt((x ** 2).mean())), 1e-9)))
 
+def _ebur128_timeline(path, max_scan=150.0):
+    """Perceptual momentary loudness (100ms steps) via ffmpeg ebur128 -> [(t, lufs)]."""
+    out = _run(["ffmpeg", "-nostats", "-t", f"{max_scan:.1f}", "-i", path,
+                "-af", "ebur128=peak=none", "-f", "null", "-"]).stderr
+    pts = []
+    for t_s, m_s in re.findall(r"\bt:\s*([\d.]+).*?\bM:\s*([-\d.]+)", out):
+        try:
+            pts.append((float(t_s), float(m_s)))
+        except ValueError:
+            continue
+    return pts
+
+
+def _ebur128_start(pts, sustained_secs=1.0, thresh_lu=10.0):
+    """First timestamp where loudness stays within `thresh_lu` of body level for `sustained_secs`.
+
+    Ignores isolated intro chimes/plucks that misled single-window RMS checks."""
+    if len(pts) < 12:
+        return None
+    vals = np.array([m for _, m in pts], dtype=np.float32)
+    active = vals[vals > -70.0]
+    if active.size < 10:
+        return 0.0
+    ref = float(np.percentile(active, 85))
+    cutoff = ref - thresh_lu
+    need = max(1, int(round(sustained_secs / 0.1)))
+    run = 0
+    for i, (_, m) in enumerate(pts):
+        run = run + 1 if m >= cutoff else 0
+        if run >= need:
+            t0 = pts[i - need + 1][0]
+            return 0.0 if t0 < 0.25 else round(t0, 2)
+    return 0.0
+
+
+def best_window(pts, window_secs=35.0):
+    """Start timestamp of the highest-energy continuous `window_secs` span in `pts`."""
+    if len(pts) < 20:
+        return 0.0
+    k = max(10, int(round(window_secs / 0.1)))
+    if len(pts) <= k:
+        return 0.0
+    # Convert LUFS -> linear power before sliding mean so quiet dropouts don't skew dB averages.
+    pwr = np.array([10.0 ** (max(-70.0, m) / 10.0) for _, m in pts], dtype=np.float64)
+    cs = np.concatenate(([0.0], np.cumsum(pwr)))
+    win_avg = (cs[k:] - cs[:-k]) / k
+    best_i = int(np.argmax(win_avg))
+    t0 = pts[best_i][0]
+    return 0.0 if t0 < 0.25 else round(t0, 2)
+
+
 def _level_start(x, win=0.5, thresh=10.0):
     """Where the track first reaches its own body — the skip for a slow intro.
 
     A raga or a pad can open on an alap / long fade: loudness well below the track's own mean
     for many seconds. Starting the bed at t=0 there plays silence through a reel's hook (the
-    darzi-ka-tukda defect: ~14s inaudible). Scan 0.5s windows and return the first whose RMS is
-    within `thresh` dB of the loudest region — 0.0 for a track that starts at level."""
+    darzi-ka-tukda defect: ~14s inaudible). Fallback RMS check when ebur128 has <12 steps."""
     if x.size < 22050:                    # < ~1s — cannot judge an intro; start at the top
         return 0.0
     w = int(win * RATE)
@@ -143,11 +194,15 @@ def analyse(path):
         cache = json.load(open(INDEX)) if os.path.exists(INDEX) else {}
     except OSError:
         key, cache = None, {}
-    if key and key in cache and "mean_db" in cache[key]:
-        return cache[key]                         # a pre-mean_db entry is stale: recompute it
+    if key and key in cache and "mean_db" in cache[key] and "best_start" in cache[key]:
+        return cache[key]                         # pre-upgrade entries recompute once
 
     x = _mono(path, secs=90.0)                    # 90s is plenty to characterise a bed
     onsets, bpm = _onsets(x)
+    pts = _ebur128_timeline(path)
+    lvl_start = _ebur128_start(pts)
+    if lvl_start is None:
+        lvl_start = _level_start(x)
     m = {"file": os.path.basename(path), "path": path, "seconds": round(_seconds(path), 2),
          "rms_db": round(float(20 * np.log10(max(float(np.sqrt((x ** 2).mean())), 1e-9))), 2)
          if x.size else -99.0,
@@ -158,7 +213,8 @@ def analyse(path):
     # long its own quiet INTRO runs (so the bed does not start where the reel's hook is and
     # play silence for the first third). Both measured, never guessed from the filename.
     m["mean_db"] = round(_mean_db(x), 2)
-    m["level_start"] = round(_level_start(x), 2)
+    m["level_start"] = round(lvl_start, 2)
+    m["best_start"] = best_window(pts)
     if key:
         cache[key] = m
         os.makedirs(LIB, exist_ok=True)
@@ -167,11 +223,93 @@ def analyse(path):
     return m
 
 
+def _shelf_meta():
+    """Parse LIBRARY.md rows -> {filename: {'title', 'artist', 'mood'}} for semantic matching."""
+    out = {}
+    try:
+        rows = [ln for ln in open(os.path.join(LIB, "LIBRARY.md"), encoding="utf-8")
+                if ln.startswith("| ")]
+    except OSError:
+        return out
+    for ln in rows:
+        cells = [c.strip() for c in ln.strip().strip("|").split(" | ")]
+        if len(cells) >= 5 and cells[0].lower() not in ("file", "------") and not cells[0].startswith("-"):
+            title, _, artist = cells[1].partition(" / ")
+            out[cells[0]] = {"title": title.strip(), "artist": artist.strip(), "mood": cells[4].strip()}
+    return out
+
+
+_STOP = {"with", "from", "that", "this", "music", "background", "score", "track", "reel",
+         "short", "indian", "instrumental", "soft", "gentle", "warm", "melody", "no", "copyright"}
+_EMOTIONAL_CUES = {"emotional", "heartwarming", "heart", "touching", "tender", "elderly", "dadi",
+                   "dadaji", "family", "loneliness", "lonely", "nostalgic", "sentimental",
+                   "bittersweet", "soothing", "sad", "mournful", "sombre", "tears", "story", "warm"}
+_MELODIC_TRACK_CUES = {"bansuri", "flute", "violin", "piano", "sentimental", "soul", "soothing",
+                       "village", "memory", "nostalgic", "bittersweet", "heart", "emotional", "calm"}
+_SOLO_DRUM_CUES = {"tabla solo", "percussion solo", "festival energy", "dholak upbeat",
+                   "matsya tabla", "happy birthday", "desh bhakti", "patriotic"}
+_BAD_TITLE_RE = re.compile(
+    r"\b(birthday|desh\s*bhakti|patriotic|lyrical|lyrics|full\s*song|video\s*song|jukebox|"
+    r"remix|dj\b|mashup|whatsapp\s*status|ringtone|karaoke|1\s*hour|3\s*hour|compilation|"
+    r"podcast|tutorial|news|reacts?)\b",
+    re.IGNORECASE,
+)
+
+
+def _semantic_adj(track, profile):
+    """Bounded semantic + viral + tempo affinity adjustment (-0.55 .. +0.42)."""
+    title = (track.get("title") or "").lower()
+    mood_txt = (track.get("mood_text") or "").lower()
+    t_all = f"{title} {mood_txt}".strip()
+    req_mood = (profile.get("mood") or "").lower()
+    req_want = (profile.get("want") or "").lower()
+    req_ctx = f"{req_mood} {req_want} {profile.get('title', '')} {profile.get('story', '')}".lower()
+    if not t_all or not req_ctx.strip():
+        return 0.0
+
+    adj = 0.0
+    t_toks = set(re.findall(r"[a-z]{3,}", t_all)) - _STOP
+    r_toks = set(re.findall(r"[a-z]{3,}", f"{req_mood} {req_want}")) - _STOP
+    if t_toks and r_toks:
+        adj += min(0.20, 0.07 * len(t_toks & r_toks))
+
+    wants_emo = bool(set(re.findall(r"[a-z]+", req_ctx)) & _EMOTIONAL_CUES) or req_want in ("warm", "tender", "mournful", "sombre")
+    wants_playful = req_want in ("bright", "playful") or any(k in req_ctx for k in ("playful", "festive", "comedy", "funny", "dance"))
+
+    if wants_emo and not wants_playful:
+        if any(k in t_all for k in _MELODIC_TRACK_CUES):
+            adj += 0.18
+        if any(k in t_all for k in _SOLO_DRUM_CUES):
+            adj -= 0.48
+        if float(track.get("bpm") or 0) >= 170 and float(track.get("mean_db") or -99) > -13.0 and "flute" not in t_all and "violin" not in t_all and "piano" not in t_all:
+            adj -= 0.22
+    elif wants_playful:
+        if any(k in t_all for k in ("playful", "festive", "dholak", "upbeat", "flute dance")):
+            adj += 0.18
+        if any(k in t_all for k in ("sad", "mournful", "sombre")):
+            adj -= 0.25
+
+    vc = int(track.get("view_count") or 0)
+    if vc > 0:
+        adj += min(0.10, 0.02 * math.log10(max(1, vc)))
+    return round(adj, 3)
+
+
 def library():
     if not os.path.isdir(LIB):
         return []
-    return [analyse(os.path.join(LIB, f)) for f in sorted(os.listdir(LIB))
-            if f.lower().endswith((".mp3", ".m4a", ".wav", ".aac", ".opus"))]
+    meta = _shelf_meta()
+    out = []
+    for f in sorted(os.listdir(LIB)):
+        if f.lower().endswith((".mp3", ".m4a", ".wav", ".aac", ".opus")):
+            m = dict(analyse(os.path.join(LIB, f)))
+            row = meta.get(f) or {}
+            if row.get("title"):
+                m["title"] = row["title"]
+            if row.get("mood"):
+                m["mood_text"] = row["mood"]
+            out.append(m)
+    return out
 
 
 def _ranks(tracks):
@@ -182,14 +320,13 @@ def _ranks(tracks):
 
 
 def fit(track, profile, rank=0.5):
-    """0..1 — how well a measured track suits a profile. None when it is simply too short."""
+    """0..1+ — how well a measured track suits a profile (acoustic brightness + semantic mood + viral signal)."""
     need = profile.get("min_seconds", 0)
     if track["seconds"] < need:
         return None
     want = profile.get("want", "any")
-    if want == "any":
-        return 0.8
-    return round(1.0 - abs(rank - WANT_RANK.get(want, 0.5)), 3)
+    base = 0.8 if want == "any" else round(1.0 - abs(rank - WANT_RANK.get(want, 0.5)), 3)
+    return round(max(0.0, base + _semantic_adj(track, profile)), 3)
 
 
 def pick(profile):
@@ -206,22 +343,35 @@ def pick(profile):
     return t if s >= FIT_MIN else None
 
 
-def choose(profile, project_dir=None):
-    """The whole policy in one call: use the library when something on the shelf suits the reel,
-    otherwise go and find one, and either way leave it where the assembler reads it.
-
-    With a small shelf two nearby moods can land on the same track — the ranks are only as fine
-    as the number of tracks. That is a library that needs stocking, not a scoring bug."""
-    got = pick(profile)
+def choose(profile, project_dir=None, force_find=False, min_shelf_score=0.92):
+    """Use the shelf when an authentic semantic+acoustic match hits min_shelf_score,
+    otherwise search YouTube for a viral relatable track, measure it, archive and install it."""
+    got = None if force_find else pick(profile)
+    got_score = 0.0
     if got:
-        print(f"  library: {got['file']} (hf {got['hf_db']} dB, {got['bpm']} bpm)")
+        ranks = _ranks(library())
+        idx = next((i for i, t in enumerate(library()) if t["file"] == got["file"]), 0)
+        got_score = fit(got, profile, ranks.get(idx, 0.5)) or 0.0
+    if got and got_score >= min_shelf_score:
+        print(f"  library: {got['file']} (score {got_score:.2f}, hf {got['hf_db']} dB, {got['bpm']} bpm)")
         path, m = got["path"], got
     else:
-        print(f"  nothing in the library fits {profile.get('want')!r} — searching for a new bed")
-        path = find(profile)
-        if not path:
+        if got:
+            print(f"  shelf best was {got['file']} ({got_score:.2f} < {min_shelf_score:.2f}) — searching for a more relatable viral score")
+        else:
+            print(f"  nothing in the library fits {profile.get('want')!r} — searching for a new bed")
+        try:
+            path = find(profile)
+        except Exception as e:
+            print(f"  viral search unavailable ({str(e)[:70]}) — using shelf fallback")
+            path = None
+        if not path and got:
+            print(f"  fallback library: {got['file']} (score {got_score:.2f})")
+            path, m = got["path"], got
+        elif not path:
             return None
-        m = analyse(path)
+        else:
+            m = analyse(path)
     if project_dir:
         install(project_dir, path, m)
     return path
@@ -319,42 +469,87 @@ def install(project_dir, track_path, track=None):
     if os.path.abspath(track_path) != os.path.abspath(dest):
         shutil.copy2(track_path, dest)
     if track:
-        meta = {"level_start": track.get("level_start", 0.0), "mean_db": track.get("mean_db"),
-                "file": os.path.basename(track_path)}
+        meta = {"level_start": track.get("level_start", 0.0), "best_start": track.get("best_start", 0.0),
+                "mean_db": track.get("mean_db"), "file": os.path.basename(track_path)}
         meta.update(provenance(os.path.basename(track_path)))
         with open(os.path.join(project_dir, "music_meta.json"), "w") as f:
             json.dump(meta, f, ensure_ascii=False, indent=1)
     return dest
 
 
-def find(profile, *, candidates=6, keep=3, dest=None):
-    """Search for a track that is not in the library, measure the best candidates, and archive
-    the winner. Query is the profile's own `mood` words. Requires yt-dlp."""
+def _viral_queries(profile):
+    """Build 2 high-signal YouTube queries for relatable, viral Indian Reels background scores."""
+    q = (profile.get("mood") or "instrumental background score").strip()
+    want = (profile.get("want") or "warm").lower()
+    ctx = f"{q} {want} {profile.get('title', '')} {profile.get('story', '')}".lower()
+    toks = [w for w in re.findall(r"[a-z]{3,}", q.lower()) if w not in _STOP][:5]
+    core = " ".join(toks) if toks else "indian flute violin"
+    queries = [f"{core} background music no copyright reels instrumental"]
+    if any(k in ctx for k in _EMOTIONAL_CUES) or want in ("warm", "tender", "mournful", "sombre"):
+        queries.append("heart touching emotional indian flute violin bgm no copyright reels instrumental")
+    elif want in ("bright", "playful"):
+        queries.append("happy upbeat indian folk acoustic flute bgm no copyright reels instrumental")
+    else:
+        queries.append(f"{q} instrumental background music no copyright")
+    # Optional fast LLM query refinement when online (fail-open).
+    if os.environ.get("MUSIC_LLM", "1") != "0" and (profile.get("story") or profile.get("title")):
+        try:
+            sys.path.insert(0, ROOT)
+            import agents
+            prompt = (
+                "Return ONLY one short 5-7 word YouTube search query (no quotes) to find a viral, "
+                "relatable copyright-free instrumental BGM for an Indian emotional animated reel.\n"
+                f"Title: {profile.get('title','')}\nMood: {q} ({want})\n"
+                "Must include instrumental/bgm/flute/violin/piano keywords."
+            )
+            txt, _ = agents.chat([{"role": "user", "content": prompt}], max_tokens=40)
+            cand_q = re.sub(r'["\'\n]+', " ", txt or "").strip()
+            if 10 <= len(cand_q) <= 90:
+                queries.insert(0, cand_q)
+        except Exception:
+            pass
+    return list(dict.fromkeys(queries))[:3]
+
+
+def find(profile, *, candidates=8, keep=3, dest=None):
+    """Search YouTube for a viral relatable instrumental bed, filter out lyrical/irrelevant
+    uploads, rank by mood fit + popularity, measure audio, and archive the winner."""
     if not shutil.which("yt-dlp"):
         raise RuntimeError("yt-dlp not on PATH — cannot search for new music")
     q = profile.get("mood") or "instrumental background score"
+    need = profile.get("min_seconds", 0)
     work = dest or os.path.join(LIB, ".candidates")
     os.makedirs(work, exist_ok=True)
-    listing = _run(["yt-dlp", f"ytsearch{candidates}:{q}",
-                    "--print", "%(id)s\t%(title)s\t%(duration)s\t%(uploader)s",
-                    "--skip-download", "--no-warnings"]).stdout
-    rows = []
-    for ln in listing.splitlines():
-        parts = ln.split("\t")
-        if len(parts) == 4:
+
+    seen_ids, rows = set(), []
+    for query in _viral_queries(profile):
+        listing = _run(["yt-dlp", f"ytsearch{candidates}:{query}",
+                        "--print", "%(id)s\t%(title)s\t%(duration)s\t%(uploader)s\t%(view_count)s",
+                        "--skip-download", "--no-warnings"]).stdout
+        for ln in listing.splitlines():
+            parts = ln.split("\t")
+            if len(parts) < 5:
+                continue
+            vid, title, dur_s, uploader, vc_s = parts[0], parts[1], parts[2], parts[3], parts[4]
+            if vid in seen_ids or _BAD_TITLE_RE.search(title):
+                continue
             try:
-                rows.append({"id": parts[0], "title": parts[1], "dur": float(parts[2] or 0),
-                             "uploader": parts[3]})
+                dur = float(dur_s or 0)
+                vc = int(float(vc_s)) if vc_s not in ("NA", "None", "") else 0
             except ValueError:
                 continue
-    # A bed has to outlast the reel, or it loops audibly — and it has to BE a track. A three-hour
-    # "raga fusion" is a compilation, and downloading it to score 90 seconds of it is absurd.
-    need = profile.get("min_seconds", 0)
-    rows = [r for r in rows if need <= r["dur"] <= MAX_TRACK]
+            if not (need <= dur <= MAX_TRACK):
+                continue
+            seen_ids.add(vid)
+            pre_score = _semantic_adj({"title": title, "mood_text": title, "view_count": vc}, profile)
+            rows.append({"id": vid, "title": title, "dur": dur, "uploader": uploader,
+                         "view_count": vc, "pre": pre_score})
+
     if not rows:
-        print(f"  no candidates in the {need:.0f}-{MAX_TRACK:.0f}s range — query too loose")
+        print(f"  no clean viral candidates in the {need:.0f}-{MAX_TRACK:.0f}s range")
         return None
-    print(f"  {len(rows)} candidate(s); measuring the first {keep}")
+    rows.sort(key=lambda r: (-r["pre"], -r["view_count"]))
+    print(f"  {len(rows)} filtered viral candidate(s); measuring top {keep}")
     got = []
     for r in rows[:keep]:
         before = set(os.listdir(work))
@@ -369,23 +564,30 @@ def find(profile, *, candidates=6, keep=3, dest=None):
         return None
 
     tracks = library()
-    ranks = _ranks(tracks + [analyse(p) for p, _ in got]) if tracks else {}
+    measured = []
+    for p, r in got:
+        m = analyse(p)
+        m["title"] = r["title"]
+        m["mood_text"] = r["title"]
+        m["view_count"] = r["view_count"]
+        measured.append((p, r, m))
+    ranks = _ranks(tracks + [m for _, _, m in measured]) if (tracks or measured) else {}
     base = len(tracks)
     scored = []
-    for i, (p, r) in enumerate(got):
-        m = analyse(p)
+    for i, (p, r, m) in enumerate(measured):
         rank = ranks.get(base + i, 0.5) if ranks else 0.5
         scored.append((fit(m, profile, rank) or 0.0, p, r, m))
     scored.sort(key=lambda s: -s[0])
     s, p, r, m = scored[0]
-    print(f"  best: {r['title']} ({s:.2f} fit, {m['seconds']:.0f}s, {m['bpm']} bpm)")
+    views_k = f"{r['view_count'] // 1000}K views" if r["view_count"] >= 1000 else f"{r['view_count']} views"
+    print(f"  best viral score: {r['title']} ({s:.2f} fit, {views_k}, {m['seconds']:.0f}s, {m['bpm']} bpm)")
     if s < FIT_MIN:
         print(f"  below FIT_MIN ({FIT_MIN}) — keeping it out of the library")
         return None
     return add(p, title=r["title"], artist=r["uploader"], source="youtube",
                source_url=f"https://www.youtube.com/watch?v={r['id']}",
                licence="UNVERIFIED — owner waived licence check (2026-10-06)",
-               mood=f"{q}; measured fit {s:.2f}")
+               mood=f"{q}; {views_k}; fit {s:.2f}")
 
 
 if __name__ == "__main__":
@@ -440,8 +642,40 @@ if __name__ == "__main__":
             assert meta.get("title") == pv["title"] and meta.get("licence") == pv["licence"], \
                 f"install must carry the provenance into the reel: {meta}"
             assert meta["level_start"] == md["level_start"], "placement is still recorded"
-        print("OK: brightness, tempo and sync are measured from the audio, not the filename")
+        # ebur128 sustained body start: brief 0.2s intro chime must not defeat intro skipping
+        pts_test = [(round(0.1 * i, 1), -12.0 if i in (2, 3) else -45.0 if i < 35 else -14.0)
+                    for i in range(90)]
+        assert _ebur128_start(pts_test) == 3.5, f"isolated intro blip should be skipped: {_ebur128_start(pts_test)}"
+        assert best_window(pts_test, window_secs=2.0) >= 3.5, "best window should land inside active body"
+        # Semantic guard: solo percussion / fast drum track must lose to melodic strings/flute on warm emotional requests
+        drum_t = {"title": "Tabla Solo (festival percussion)", "mood_text": "energetic tabla solo festival energy",
+                  "hf_db": -25.0, "bpm": 184.0, "mean_db": -9.6, "seconds": 60}
+        flute_t = {"title": "Soul Soothing Bansuri & Violin Fusion", "mood_text": "gentle nostalgic indian flute violin",
+                   "hf_db": -22.7, "bpm": 117.5, "mean_db": -17.2, "seconds": 60}
+        emo_prof = {"mood": "warm uplifting Indian folk melody with gentle flute", "want": "warm", "min_seconds": 25}
+        assert fit(flute_t, emo_prof, rank=0.66) > fit(drum_t, emo_prof, rank=0.66), \
+            "semantic mood guard must reject solo tabla in favor of melodic flute/violin on warm emotional reels"
+        assert _BAD_TITLE_RE.search("Happy Birthday Indian Classical") and _BAD_TITLE_RE.search("Desh Bhakti BGM")
+        print("OK: brightness, tempo, semantic/viral mood fit, ebur128 intro-skip and sync are measured")
         raise SystemExit(0)
+
+    if "--remusic" in sys.argv:
+        args = sys.argv[sys.argv.index("--remusic") + 1:]
+        pdir = next((a for a in args if not a.startswith("--")), None)
+        if not pdir or not os.path.isdir(pdir):
+            raise SystemExit("usage: python3 automation/music.py --remusic projects/<name> [--find-new]")
+        sl_path = os.path.join(pdir, "shotlist.json")
+        sl = json.load(open(sl_path, encoding="utf-8")) if os.path.exists(sl_path) else {}
+        prof = {
+            "mood": sl.get("music_mood") or "warm emotional Indian flute violin melody",
+            "want": sl.get("music_want") or "warm",
+            "title": sl.get("title") or os.path.basename(pdir),
+            "story": sl.get("world") or "",
+            "min_seconds": 25,
+        }
+        got = choose(prof, project_dir=pdir, force_find=("--find-new" in args))
+        print("->", got or "no score installed")
+        raise SystemExit(0 if got else 1)
 
     if "--find" in sys.argv:
         prof = {"mood": " ".join(sys.argv[2:]) or "soft instrumental background",

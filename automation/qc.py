@@ -97,6 +97,21 @@ def _duration(path):
     return float(out or 0.0)
 
 
+def _fps(path):
+    out = _run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", path]).stdout.strip()
+    if "/" in out:
+        a, b = out.split("/", 1)
+        try:
+            return round(float(a) / float(b))
+        except (ValueError, ZeroDivisionError):
+            pass
+    try:
+        return round(float(out)) if out else 0
+    except ValueError:
+        return 0
+
+
 def _has_audio(path):
     return "audio" in _run(["ffprobe", "-v", "error", "-select_streams", "a",
                             "-show_entries", "stream=codec_type", "-of", "csv=p=0",
@@ -965,7 +980,7 @@ def check_caption_wording(reel):
         out = agents.judge_captions(script, caps)
     except Exception:  # noqa: BLE001 — no gateway is an OUTAGE, never a pass and never a defect
         return [Unreviewed("caption wording could NOT be judged (LLM gateway unavailable) — "
-                           "read the cards in Hindi before go_live")]
+                           "read the cards in Hinglish/English before go_live")]
     return [Unreviewed(f"caption wording: {p}") for p in out.get("problems") or []]
 
 

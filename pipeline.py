@@ -49,9 +49,25 @@ def _slug(title: str) -> str:
 
 
 def main(st=None):
-    idea = " ".join(sys.argv[1:]).strip() or input("Idea: ").strip()
+    args = list(sys.argv[1:])
+    ref_src = None
+    if "--ref" in args:
+        i = args.index("--ref")
+        if i + 1 >= len(args):
+            sys.exit("--ref requires a video path or URL")
+        ref_src = args[i + 1]
+        del args[i:i + 2]
+    idea = " ".join(args).strip() or input("Idea: ").strip()
     if not idea:
         sys.exit("need an idea")
+
+    ref_brief = ""
+    if ref_src:
+        import reference
+        print(f"reference — analyzing pacing of {ref_src}...")
+        ref_info = reference.analyze(ref_src)
+        ref_brief = reference.brief_text(ref_info)
+        print(f"  found {ref_info['shot_count']} shots (~{ref_info['avg_shot_s']}s avg) across {ref_info['duration_s']}s")
 
     st = st or State()
     # The brain fires BEFORE anything is written: its learned craft rules are put in front of all
@@ -76,7 +92,7 @@ def main(st=None):
 
     print("agent 1 — writing script...")
     try:
-        script = agents.write_script(idea)
+        script = agents.write_script(idea, ref_brief=ref_brief)
         print("agent 2 — building shot list...")
         shot = agents.build_shotlist(script)
     except RuntimeError as e:
@@ -187,6 +203,8 @@ def main(st=None):
         music.choose({"mood": shot.get("music_mood")
                       or f"soft instrumental for {shot.get('title') or 'a short reel'}",
                       "want": shot.get("music_want") or "warm",
+                      "title": shot.get("title") or "",
+                      "story": idea,
                       "min_seconds": 30}, project_dir=pdir)
     except Exception as e:  # noqa: BLE001 — a missing score must not cost the reel
         print(f"  score skipped ({str(e)[:120]})")

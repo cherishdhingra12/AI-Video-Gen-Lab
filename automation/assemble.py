@@ -65,12 +65,44 @@ MUS_VOL = float(os.environ.get("MUS_VOL", "0.30"))
 # clamped, so an oddly-mastered track is nudged rather than blown up or buried.
 BED_TARGET_DB = float(os.environ.get("BED_TARGET_DB", "-31.5"))
 TAIL_FADE = float(os.environ.get("TAIL_FADE", "0.50"))
-# Pace the whole reel. Generated motion often runs a touch slower than life, and the crafts used
-# ~1.06x — craft-approved default for Veo-family reels (WAVELENGTH.md §5) to keep engagement high.
+# Pace the whole reel. Generated motion often runs a touch slower than life, and 1.0833x maps
+# 24 fps -> exact 26 fps 1:1 cadence with zero frame-duplication judder (WAVELENGTH.md §5).
 # Video and audio are sped by the SAME factor, so lip-sync stays locked; atempo preserves pitch.
 SPEED = float(os.environ.get("SPEED", "1.0"))
-HOUSE_SPEED = float(os.environ.get("HOUSE_SPEED", "1.06"))
-CARD_STYLE = dict(size=41, color="#FFF3D6", bg="rgba(18,16,14,0.72)")
+HOUSE_SPEED = float(os.environ.get("HOUSE_SPEED", "1.0833"))
+CARD_STYLE = dict(size=36, color="#FFFFFF", bg="radial")
+CARD_WIDTH = int(os.environ.get("CARD_WIDTH", "600"))
+BURNED_SUBS = os.environ.get("BURNED_SUBS", "1") != "0"
+
+# Vocal clarity & color grading (FFmpeg-native, deterministic, zero-latency).
+# Applied only to clips detected as speaking (_has_voice), keeping wordless ambience intact.
+VOICE_CLARITY = os.environ.get("VOICE_CLARITY", "1") != "0"
+VOICE_CLARITY_AF = (
+    "highpass=f=80,equalizer=f=220:t=q:w=1.4:g=-2,"
+    "equalizer=f=3200:t=q:w=1.1:g=2.5,"
+    "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=100:makeup=1.5"
+)
+
+COLOR_GRADES = {
+    "cinematic_warm": (
+        "colorbalance=rs=0.05:gs=0.01:bs=-0.04:rh=0.04:gh=0.01:bh=-0.03,"
+        "curves=all='0/0.02 0.25/0.24 0.5/0.50 0.75/0.77 1/0.98',"
+        "eq=contrast=1.04:saturation=1.08"
+    ),
+    "bright_clean": (
+        "curves=all='0/0.03 0.25/0.28 0.5/0.53 0.75/0.78 1/1.0',"
+        "eq=contrast=1.02:saturation=1.10:brightness=0.015"
+    ),
+    "cinematic_cool": (
+        "colorbalance=rs=-0.02:gs=-0.02:bs=0.06:rh=0.04:gh=-0.01:bh=-0.04,"
+        "eq=contrast=1.05:saturation=1.04"
+    ),
+    "vintage_film": (
+        "colorbalance=rs=0.07:gs=0.03:bs=-0.04:rm=0.03:bh=-0.02,"
+        "curves=all='0/0.05 0.25/0.25 0.5/0.50 0.75/0.74 1/0.94',"
+        "eq=saturation=0.84:contrast=0.96"
+    ),
+}
 
 # The edit is ONE span per clip, anchored on the voice (owner rule 2026-10-11: "start the video a
 # little late ... a little bit before the vocals and a little bit after the vocals"). What this
@@ -81,8 +113,9 @@ CARD_STYLE = dict(size=41, color="#FFF3D6", bg="rgba(18,16,14,0.72)")
 # three seconds of her smiling straight at camera. TRIM=0 disables all of it.
 TRIM = os.environ.get("TRIM", "1") != "0"
 TRIM_DB = -35
-PRE = float(os.environ.get("PRE", "0.50"))       # the beat kept before the first spoken line
-POST = float(os.environ.get("POST", "0.60"))     # ... and after the last one
+PRE = float(os.environ.get("PRE", "0.42"))       # the beat kept before the first spoken line
+POST = float(os.environ.get("POST", "0.35"))     # ... and after the last one
+SILENT_BEAT_MAX = float(os.environ.get("SILENT_BEAT_MAX", "3.2"))  # cap >5.5s silent B-roll beats
 # 250-3500 Hz carries a human voice; a clip's own dynamic range in that band says whether it
 # SPEAKS. The dadi reel measured 26.1-39.9 dB on its four spoken clips and 16.5 on the wordless
 # sunrise sweep — and level alone cannot tell them apart, because the sweep's ambience bridges a
@@ -95,7 +128,7 @@ POST = float(os.environ.get("POST", "0.60"))     # ... and after the last one
 # 2.93s, which DELETED the framed photograph appearing on the wall at 6.5-9.8s, the exact beat
 # the hook card names ("फिर दीवार पर एक फ़ोटो दिखी"). A clip with no voice must never be cut by
 # the sound (WAVELENGTH §5), so the gate has to sit in the measured GAP, not at its edge.
-VOICE_RANGE = float(os.environ.get("VOICE_RANGE", "30"))
+VOICE_RANGE = float(os.environ.get("VOICE_RANGE", "28"))
 
 
 def _run(cmd):
@@ -127,10 +160,26 @@ def _merge(sil, bridge=0.50):
     return [(s, e) for s, e in out]
 
 
+def _src_fps(path):
+    """Exact rational or rounded source frame rate of a clip (default 24 on probe error)."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", path],
+                       capture_output=True, text=True).stdout.strip()
+    if "/" in r:
+        a, b = r.split("/", 1)
+        try:
+            return round(float(a) / float(b))
+        except (ValueError, ZeroDivisionError):
+            pass
+    try:
+        return round(float(r)) if r else 24
+    except ValueError:
+        return 24
+
+
 def _has_voice(p):
-    """Does this clip SPEAK? Answered by the clip's own dynamic range in the voice band, measured
-    in 0.1s windows. False (or too short to measure) means no voice: the sound must not cut that
-    clip at all — there the picture decides, and a human's eye settles it."""
+    """Does this clip SPEAK? Answered by dynamic range in the voice band (0.1s windows), with an
+    ASR fallback when soft-spoken Veo dialogue sits between 18 dB and VOICE_RANGE."""
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", p, "-af",
                           "highpass=f=250,lowpass=f=3500", "-f", "s16le", "-ac", "1", "-ar",
                           "16000", "-"], capture_output=True).stdout
@@ -139,7 +188,15 @@ def _has_voice(p):
     if k < 5:
         return False
     db = 20 * np.log10(np.sqrt((a[:k * n].reshape(k, n) ** 2).mean(1)) + 1e-12)
-    return float(np.percentile(db, 95) - np.percentile(db, 10)) >= VOICE_RANGE
+    vr = float(np.percentile(db, 95) - np.percentile(db, 10))
+    if vr >= VOICE_RANGE:
+        return True
+    if vr >= 18.0:
+        segs = _transcribe(p)
+        words = [w for s in (segs or []) for w in (s.get("text") or "").split()]
+        if len(words) >= 3 and len(set(words)) / len(words) >= 0.35:
+            return True
+    return False
 
 
 def _keep_windows(p):
@@ -286,7 +343,7 @@ def _transcribe(p) -> list:
     return segs
 
 
-def compress_gaps(clips, keep_windows=None):
+def compress_gaps(clips, keep_windows=None, src_fps=None):
     """Rebuild each clip from its keep-window — the head, the tail and any long hole in ONE pass —
     and return (shortened clips, total cut seconds, [(head offset, new length)], wordless clips).
 
@@ -302,14 +359,22 @@ def compress_gaps(clips, keep_windows=None):
         wins = keep_windows(c) if keep_windows else _keep_windows(c)
         d = _dur(c)
         if not wins:
-            if not _has_voice(c):
+            has_v = _has_voice(c)
+            if not has_v:
                 wordless.append(c)
-            out.append(c); info.append((0.0, d)); continue
+                if keep_windows is None and SILENT_BEAT_MAX > 0 and d > max(SILENT_BEAT_MAX + 0.5, 5.5):
+                    s0 = round(0.35 * (d - SILENT_BEAT_MAX), 3)
+                    wins = [(s0, round(s0 + SILENT_BEAT_MAX, 3))]
+                else:
+                    out.append(c); info.append((0.0, d)); continue
+            else:
+                out.append(c); info.append((0.0, d)); continue
+        fps_c = src_fps or _src_fps(c)
         v = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in wins)
         a = v
         tmp = c + ".gap.mp4"
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", c, "-filter_complex",
-                            f"[0:v]select='{v}',setpts=N/FRAME_RATE/TB,fps=30[v];"
+                            f"[0:v]select='{v}',setpts=N/FRAME_RATE/TB,fps={fps_c}[v];"
                             f"[0:a]aselect='{a}',asetpts=N/SR/TB[a]",
                             "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-profile:v",
                             "high", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
@@ -483,12 +548,205 @@ def _wm_filter(pgm):
 
 def _heal(path):
     tmp = path + ".heal.mp4"
+    fps = _src_fps(path)
     subprocess.run(["ffmpeg", "-y", "-i", path, "-c:v", "libx264", "-profile:v", "high",
-                    "-level", "4.0", "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-r", "30",
+                    "-level", "4.0", "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-r", str(fps),
                     "-video_track_timescale", "90000", "-c:a", "aac", "-b:a", "192k",
                     "-ar", "48000", "-ac", "2", "-movflags", "+faststart", tmp],
                    check=True, capture_output=True)
     os.replace(tmp, path)
+
+
+_CONS = {"क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n", "च": "ch", "छ": "chh",
+         "ज": "j", "झ": "jh", "ञ": "ny", "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+         "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n", "प": "p", "फ": "ph", "ब": "b",
+         "भ": "bh", "म": "m", "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh",
+         "स": "s", "ह": "h", "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "d",
+         "ढ़": "dh", "फ़": "f", "ळ": "l"}
+_VOWEL = {"अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
+          "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au"}
+_MATRA = {"ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
+          "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ं": "n", "ँ": "n", "ः": "h"}
+_DEVA_WORDS = {"हैं": "hain", "है": "hai", "हूँ": "hoon", "नहीं": "nahi", "मैं": "main",
+               "में": "mein", "और": "aur", "भी": "bhi", "तो": "toh", "क्यों": "kyun",
+               "क्या": "kya", "आप": "aap", "कोई": "koi", "दादी": "Dadi", "दादाजी": "Dadaji"}
+
+
+def _to_hinglish(text: str) -> str:
+    """Convert any remaining Devanagari tokens into clean Roman Hinglish (no external deps)."""
+    if not text or not re.search(r"[ऀ-ॿ]", text):
+        return text
+    out_words = []
+    for raw in text.split():
+        core = raw.strip("।?!,.")
+        trail = raw[len(raw.rstrip("।?!,.")):].replace("।", ".")
+        if core in _DEVA_WORDS:
+            out_words.append(_DEVA_WORDS[core] + trail)
+            continue
+        if not re.search(r"[ऀ-ॿ]", raw):
+            out_words.append(raw)
+            continue
+        buf, i = [], 0
+        while i < len(core):
+            ch = core[i]
+            nxt = core[i + 1] if i + 1 < len(core) else ""
+            if ch in _VOWEL:
+                buf.append(_VOWEL[ch])
+            elif ch in _CONS or (nxt == "़" and (ch + nxt) in _CONS):
+                c = _CONS.get(ch + "़", _CONS.get(ch, "")) if nxt == "़" else _CONS[ch]
+                if nxt == "़":
+                    i += 1
+                    nxt = core[i + 1] if i + 1 < len(core) else ""
+                buf.append(c)
+                if nxt == "्":
+                    i += 1
+                elif nxt in _MATRA:
+                    buf.append(_MATRA[nxt])
+                    i += 1
+                elif nxt and nxt not in (" ",) and i + 1 < len(core):
+                    buf.append("a")
+            elif ch in _MATRA:
+                buf.append(_MATRA[ch])
+            elif ch.isalnum():
+                buf.append(ch)
+            i += 1
+        out_words.append(("".join(buf) or core) + trail)
+    return " ".join(out_words)
+
+
+def _clip_dialogues(project_dir):
+    """Map clip idx -> spoken Hinglish dialogue from shotlist.json (for Roman script alignment)."""
+    p = os.path.join(project_dir, "shotlist.json")
+    if not os.path.exists(p):
+        return {}
+    try:
+        data = json.load(open(p, encoding="utf-8"))
+        return {int(c.get("idx", i)): (c.get("dialogue") or "").strip()
+                for i, c in enumerate(data.get("clips") or [])}
+    except Exception:
+        return {}
+
+
+def _phrase_chunks(tokens, max_words=5):
+    """Group [(start, end, word), ...] into natural readable 3-5 word phrase chunks without orphans."""
+    if not tokens:
+        return []
+    raw_chunks, cur = [], []
+    for i, tok in enumerate(tokens):
+        cur.append(tok)
+        w = tok[2].strip()
+        gap = (tokens[i + 1][0] - tok[1]) if (i + 1 < len(tokens)) else 9.0
+        punct = w.endswith(("।", "?", "!", ","))
+        if len(cur) >= max_words or (len(cur) >= 2 and (punct or gap >= 0.32)):
+            raw_chunks.append(cur)
+            cur = []
+    if cur:
+        raw_chunks.append(cur)
+    # Merge or rebalance a 1-2 word orphan chunk so subtitles never flash single leftover words.
+    i = 0
+    while i < len(raw_chunks):
+        if len(raw_chunks[i]) <= 2 and len(raw_chunks) > 1:
+            if i > 0 and len(raw_chunks[i - 1]) + len(raw_chunks[i]) <= 6:
+                raw_chunks[i - 1].extend(raw_chunks.pop(i))
+                continue
+            elif i > 0:
+                merged = raw_chunks[i - 1] + raw_chunks.pop(i)
+                mid = len(merged) // 2
+                raw_chunks[i - 1:i] = [merged[:mid], merged[mid:]]
+                continue
+            elif i + 1 < len(raw_chunks) and len(raw_chunks[i]) + len(raw_chunks[i + 1]) <= 6:
+                raw_chunks[i].extend(raw_chunks.pop(i + 1))
+                continue
+        i += 1
+    return raw_chunks
+
+
+def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
+    """Burn crisp dialogue subtitles locked to Whisper word timestamps in the lower-third zone."""
+    for old in glob.glob(os.path.join(project_dir, "sub_*.png")):
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    if not BURNED_SUBS:
+        return []
+    subs = []
+    dlg_map = _clip_dialogues(project_dir)
+    # Never overlap any card sitting in the lower half of the screen.
+    card_busy = [(float(w["start"]), float(w["end"])) for k, w in placed.items()
+                 if int(w.get("y1", 0)) >= 720]
+    for ci, clip_path in enumerate(clips):
+        if not _has_voice(clip_path):
+            continue
+        segs = [s for s in (_transcribe(clip_path) or []) if (s.get("text") or "").strip()]
+        if not segs or sum(len(s["text"].split()) for s in segs) < 3:
+            continue
+        tokens = []
+        for seg in segs:
+            ws = seg.get("words") or []
+            if ws:
+                for w in ws:
+                    wt = (w.get("word") or "").strip()
+                    if wt:
+                        tokens.append([float(w["start"]), float(w["end"]), wt])
+            else:
+                parts = seg["text"].strip().split()
+                s0, e0 = float(seg["start"]), float(seg["end"])
+                if parts and e0 > s0:
+                    step = (e0 - s0) / len(parts)
+                    for idx, wt in enumerate(parts):
+                        tokens.append([s0 + idx * step, s0 + (idx + 1) * step, wt])
+        if len(tokens) < 3:
+            continue
+        # Align canonical shotlist Hinglish words onto Whisper timestamps proportionally.
+        m_idx = re.search(r"clip_(\d+)", os.path.basename(clip_path))
+        orig_idx = int(m_idx.group(1)) if m_idx else ci
+        script_words = (dlg_map.get(orig_idx) or "").split()
+        if script_words and len(script_words) == len(tokens):
+            for k, sw in enumerate(script_words):
+                tokens[k][2] = sw
+        elif script_words and len(script_words) >= 3:
+            s_tot, e_tot = tokens[0][0], tokens[-1][1]
+            span = max(0.3, e_tot - s_tot)
+            tokens = [
+                [round(s_tot + (k / len(script_words)) * span, 3),
+                 round(s_tot + ((k + 1) / len(script_words)) * span, 3),
+                 sw]
+                for k, sw in enumerate(script_words)
+            ]
+        else:
+            for k in range(len(tokens)):
+                tokens[k][2] = _to_hinglish(tokens[k][2])
+
+        y_sub = caption.find_empty_band(clip_path, 0.0, max(0.2, eff[ci]), 84,
+                                        lo_frac=0.64, hi_frac=0.82)
+        if y_sub is None:
+            y_sub = 896
+        chunks = _phrase_chunks(tokens, max_words=5)
+        for idx, ch in enumerate(chunks):
+            cs = starts[ci] + max(0.0, ch[0][0] - 0.04)
+            next_s = (starts[ci] + chunks[idx + 1][0][0] - 0.06) if (idx + 1 < len(chunks)) else (starts[ci] + eff[ci])
+            ce = min(starts[ci] + eff[ci] - 0.02, next_s, starts[ci] + ch[-1][1] + 0.10)
+            # Clip cleanly before any lower card / CTA window rather than overlapping or flashing late.
+            for bs, be in card_busy:
+                if cs < be and ce > bs:
+                    if cs < bs:
+                        ce = bs - 0.04
+                    else:
+                        cs = be + 0.04
+            if ce - cs < 0.25:
+                continue
+            words_txt = [t[2] for t in ch]
+            line = " ".join(words_txt)
+            lines = [line]
+            if len(words_txt) >= 4 and len(line) > 24:
+                mid_w = len(words_txt) // 2
+                lines = [" ".join(words_txt[:mid_w]), " ".join(words_txt[mid_w:])]
+            png = os.path.join(project_dir, f"sub_{len(subs):03d}.png")
+            caption.render(lines, png, y=y_sub, font=font, size=28,
+                           color="#FFFFFF", bg="radial", width=CARD_WIDTH)
+            subs.append((png, round(cs, 3), round(ce, 3), line))
+    return subs
 
 
 def _vision():
@@ -685,6 +943,136 @@ def _crop_filter(spec) -> str:
     return ""
 
 
+def _load_inserts(project_dir: str) -> dict:
+    """Load per-clip graphic insert specs from inserts.json (WAVELENGTH §4b veo-text-is-subject)."""
+    ip = os.path.join(project_dir, "inserts.json")
+    if not os.path.exists(ip):
+        return {}
+    try:
+        return json.load(open(ip, encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def render_insert(spec: dict, duration: float, project_dir: str, out_mp4: str) -> str:
+    """Render a crisp legible 720x1280 HTML/HyperFrames graphic insert MP4 (`duration`s).
+
+    Uses `npx hyperframes render` when requested or when the HTML uses HyperFrames `data-*`
+    composition markers; otherwise renders the HTML via headless Chrome -> ffmpeg zoompan."""
+    import shutil
+    html_src = spec.get("html") or ""
+    if not html_src and spec.get("file"):
+        fp = os.path.join(project_dir, spec["file"])
+        if os.path.exists(fp):
+            html_src = open(fp, encoding="utf-8").read()
+    if not html_src and spec.get("lines"):
+        import html as _html
+        rows = "".join(f"<div class='line'>{_html.escape(str(ln))}</div>" for ln in spec["lines"])
+        bg = spec.get("bg", "#f7efe1")
+        fg = spec.get("fg", "#2b1d12")
+        title = _html.escape(str(spec.get("title") or ""))
+        html_src = (
+            "<!doctype html><html><head><meta charset='utf-8'><style>"
+            f"body{{margin:0;width:720px;height:1280px;display:flex;flex-direction:column;"
+            f"justify-content:center;align-items:center;background:{bg};color:{fg};"
+            "font-family:'Baloo 2','Kohinoor Devanagari',sans-serif;padding:72px;box-sizing:border-box}"
+            ".card{width:100%;border:3px solid rgba(43,29,18,.22);border-radius:24px;padding:48px;"
+            "background:rgba(255,255,255,.72);box-shadow:0 20px 50px rgba(0,0,0,.08)}"
+            ".title{font-size:32px;opacity:.7;margin-bottom:26px;font-weight:700}"
+            ".line{font-size:44px;line-height:1.45;margin:14px 0;font-weight:600}"
+            "</style></head><body><div class='card'>"
+            + (f"<div class='title'>{title}</div>" if title else "")
+            + rows + "</div></body></html>"
+        )
+    if not html_src:
+        raise ValueError("insert spec has no html, file, or lines")
+
+    work = tempfile.mkdtemp(prefix="ins_")
+    html_path = os.path.join(work, "index.html")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html_src)
+
+    use_hf = (spec.get("engine") == "hyperframes" or "data-duration" in html_src) and shutil.which("npx")
+    if use_hf:
+        r = subprocess.run(["npx", "--yes", "hyperframes", "render", html_path, "-o", out_mp4],
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode == 0 and os.path.exists(out_mp4):
+            return out_mp4
+
+    chrome = caption._find_chrome()
+    if not chrome:
+        raise RuntimeError("Chromium/Chrome not found to render HTML insert")
+    png = os.path.join(work, "plate.png")
+    subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                    f"--window-size={W},{H}", f"--screenshot={png}", f"file://{html_path}"],
+                   check=True, capture_output=True, timeout=60)
+    frames = max(30, int(round(duration * 30)))
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", png,
+         "-vf", f"scale=1440:2560,zoompan=z='min(zoom+0.0008,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps=30,trim=duration={duration:.3f}",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", out_mp4],
+        check=True, capture_output=True, timeout=120,
+    )
+    return out_mp4
+
+
+def _flashback_indices(project_dir: str) -> set:
+    """Indices of clips declared as flashbacks in shotlist.json (reuses agents.declares_flashback)."""
+    sp = os.path.join(project_dir, "shotlist.json")
+    if not os.path.exists(sp):
+        return set()
+    try:
+        clips = json.load(open(sp, encoding="utf-8")).get("clips") or []
+    except Exception:
+        return set()
+    try:
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        import agents
+        is_fb = agents.declares_flashback
+    except Exception:
+        is_fb = lambda t: "flashback" in (t or "").lower()
+    out = set()
+    for c in clips:
+        txt = " ".join(str(c.get(k) or "") for k in ("prompt", "dialogue", "visual", "note"))
+        if is_fb(txt):
+            try:
+                out.add(int(c["idx"]))
+            except (KeyError, TypeError, ValueError):
+                pass
+    return out
+
+
+def _reel_grade(project_dir: str) -> str:
+    """Declared color grade preset from env COLOR_GRADE or identity.json['grade']."""
+    env_g = os.environ.get("COLOR_GRADE", "").strip()
+    if env_g in ("0", "none", "off"):
+        return "none"
+    if env_g in COLOR_GRADES:
+        return env_g
+    try:
+        ident = json.load(open(os.path.join(project_dir, "identity.json"), encoding="utf-8"))
+        g = str(ident.get("grade") or "").strip()
+        if g in COLOR_GRADES:
+            return g
+    except Exception:
+        pass
+    return ""
+
+
+def upscale_hd(src: str, dst: str, width: int = 1080, height: int = 1920) -> str:
+    """Export a 1080x1920 HD master from `src` (FFmpeg Lanczos+unsharp, audio copied bit-exact)."""
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", src,
+         "-vf", f"scale={width}:{height}:flags=lanczos,unsharp=3:3:0.35:3:3:0.0",
+         "-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+         "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy",
+         "-movflags", "+faststart", dst],
+        check=True, capture_output=True,
+    )
+    return dst
+
+
 def _clips(clips_dir):
     """The reel's clips, in order — and NOT the intermediates we park beside them.
     `compress_gaps` writes `clip_00N.mp4.gap.mp4` next to its source (line ~176) and removes it
@@ -709,7 +1097,8 @@ def build(project_dir, clips_dir=None, absorb=True):
     out = os.path.join(project_dir, "final_veo.mp4")
     n = len(clips)
     durs = [_dur(c) for c in clips]
-    xf = float(os.environ.get("XFADE", "0.40"))
+    src_fps = max(24, _src_fps(clips[0]))
+    xf = float(os.environ.get("XFADE", "0.12"))
 
     print("style pre-flight…")
     drift = style_preflight(clips)
@@ -719,7 +1108,7 @@ def build(project_dir, clips_dir=None, absorb=True):
     # ---- one pass turns each generated clip into what it should have been: the ends trimmed and
     #      the dead air between spoken lines compressed. `clips` becomes the shortened files and
     #      every downstream window is in this new timeline, so nothing has to carry a trim offset.
-    clips, cut, winfo, wordless = compress_gaps(clips)
+    clips, cut, winfo, wordless = compress_gaps(clips, src_fps=src_fps)
     durs = [_dur(c) for c in clips]
     eff = list(durs)
     if cut:
@@ -737,8 +1126,23 @@ def build(project_dir, clips_dir=None, absorb=True):
         print("  no baked logo found — clips left untouched")
 
     fc, inputs = [], []
-    for c in clips:
+    inserts = _load_inserts(project_dir)
+    ins_map = {}
+    for i, c in enumerate(clips):
         inputs += ["-i", c]
+        c_base = os.path.basename(c)
+        m_idx = re.search(r"clip_(\d+)", c_base)
+        c_key = str(int(m_idx.group(1))) if m_idx else str(i)
+        ins_spec = inserts.get(c_base) or inserts.get(c_key) or inserts.get(str(i))
+        if isinstance(ins_spec, dict):
+            ins_mp4 = os.path.join(work, f"insert_{i}.mp4")
+            try:
+                render_insert(ins_spec, eff[i], project_dir, ins_mp4)
+                ins_map[i] = len(inputs) // 2
+                inputs += ["-i", ins_mp4]
+                print(f"  clip {i} ({c_base}): HTML/HyperFrames graphic insert muxed under scene audio")
+            except Exception as e:
+                print(f"  clip {i} insert skipped ({str(e)[:80]})")
     # `offset` is where the dissolve STARTS in the accumulated stream, so the FIRST clip
     # contributes its full length — only the joins shorten the reel. Subtracting xf from the
     # first segment too (as this did) started every dissolve xf too early: the xfade video chain
@@ -746,24 +1150,37 @@ def build(project_dir, clips_dir=None, absorb=True):
     # ~2s of picture before its sound, and every card window was timed against a reel that did
     # not exist. Verified against ffprobe: 3 clips of 5s, xf 0.4 -> 14.2s on both streams.
     crops = _load_crops(project_dir)
+    fb_clips = _flashback_indices(project_dir)
+    base_grade = _reel_grade(project_dir)
     seg = [eff[0]] + [eff[i] - xf for i in range(1, n)]
     for i in range(n):
         # FIT is an identity for a clip that is already 9:16, and saves the reel when a site
         # returns a square or 16:9 generation — a mixed-size join otherwise mis-frames silently.
         c_base = os.path.basename(clips[i])
+        m_idx = re.search(r"clip_(\d+)", c_base)
+        clip_idx = int(m_idx.group(1)) if m_idx else i
+        v_in = ins_map.get(i, i)
         crop_spec = crops.get(c_base) or crops.get(str(i))
-        cf = _crop_filter(crop_spec) if crop_spec else ""
+        cf = _crop_filter(crop_spec) if (crop_spec and i not in ins_map) else ""
         if cf:
-            vf = f"{cf},{FIT},format=yuv420p,fps=30,setsar=1"
+            vf = f"{cf},{FIT},format=yuv420p,fps={src_fps},setsar=1"
             reason = (crop_spec.get("reason") if isinstance(crop_spec, dict) else "boundary anomaly heal")
             print(f"  clip {i} ({c_base}): zero-credit edge auto-crop applied ({reason})")
         else:
-            vf = f"{FIT},format=yuv420p,fps=30,setsar=1"
-        if wm_pgm:
+            vf = f"{FIT},format=yuv420p,fps={src_fps},setsar=1"
+        if base_grade != "none":
+            grade_name = "vintage_film" if clip_idx in fb_clips else base_grade
+            if grade_name in COLOR_GRADES:
+                vf += "," + COLOR_GRADES[grade_name]
+                if clip_idx in fb_clips:
+                    print(f"  clip {i} ({c_base}): flashback grade '{grade_name}' applied")
+        if wm_pgm and i not in ins_map:
             vf += "," + _wm_filter(wm_pgm)
-        fc.append(f"[{i}:v]{vf}[v{i}]")
+        fc.append(f"[{v_in}:v]{vf}[v{i}]")
         af = "aformat=sample_rates=48000:channel_layouts=stereo"
         if _has_audio(clips[i]):
+            if VOICE_CLARITY and _has_voice(clips[i]):
+                af += "," + VOICE_CLARITY_AF
             af += ",asetpts=PTS-STARTPTS"
             fc.append(f"[{i}:a]{af}[a{i}]")
         else:
@@ -791,7 +1208,7 @@ def build(project_dir, clips_dir=None, absorb=True):
         for w in spec["windows"]:
             windows.append((w["kind"], int(w.get("clip", n - 1)), float(w["start"]), float(w["end"]), w.get("y")))
     elif n >= 2:
-        windows.append(("hook", 0, 0.45, min(starts[1] - 0.20, 8.0), None))
+        windows.append(("hook", 0, 0.05, min(starts[1] - 0.12, 4.5), None))
         cta_len = min(3.4, max(1.6, total * 0.22))
         c0, c1 = total - 0.35 - cta_len, total - 0.35
         mi, m0 = n - 1, max(starts[-1] + 0.55, 0.5)
@@ -802,7 +1219,7 @@ def build(project_dir, clips_dir=None, absorb=True):
         windows.append(("moral", mi, m0, m1, None))
         windows.append(("cta", n - 1, c0, c1, None))
 
-    vmap, ninp, cards = vprev, n, []
+    vmap, ninp, cards = vprev, len(inputs) // 2, []
     placed = {}
     for item in windows:
         kind, ci, cs, ce = item[0], item[1], item[2], item[3]
@@ -815,13 +1232,13 @@ def build(project_dir, clips_dir=None, absorb=True):
         # timeline, so the sample window is just the offset back into that clip
         if y_ov is not None:
             y = int(y_ov)
-            h = _card_height(lines, font, 560)
+            h = _card_height(lines, font, CARD_WIDTH)
             print(f"    placed at y={y} (card {h}px tall, manual override)")
         else:
-            y, h = _place(lines, font, 560, clips[ci], max(0.0, cs - starts[ci]),
+            y, h = _place(lines, font, CARD_WIDTH, clips[ci], max(0.0, cs - starts[ci]),
                           max(0.1, ce - starts[ci]))
         png = os.path.join(project_dir, f"caption_{kind}.png")
-        caption.render(lines, png, y=y, font=font, **CARD_STYLE)
+        caption.render(lines, png, y=y, font=font, width=CARD_WIDTH, **CARD_STYLE)
         # Wik the card's real ink box and the window it occupies so QC can re-ask "is there a face
         # under this?" against the shipped cut, without guessing where the card is.
         _ink = np.asarray(Image.open(png).convert("RGBA").getchannel("A"))
@@ -830,14 +1247,27 @@ def build(project_dir, clips_dir=None, absorb=True):
             placed[kind] = {"start": round(cs, 3), "end": round(ce, 3),
                             "y0": int(_ys.min()), "y1": int(_ys.max()),
                             "x0": int(_xs.min()), "x1": int(_xs.max())}
+        fade_d = 0.15 if kind == "hook" else 0.20
         inputs += ["-loop", "1", "-t", f"{total:.3f}", "-i", png]
         oi = ninp
         ninp += 1
-        fc.append(f"[{oi}:v]format=rgba,fade=t=in:st={cs:.3f}:d=0.4:alpha=1,"
-                  f"fade=t=out:st={ce - 0.4:.3f}:d=0.4:alpha=1[capv{oi}]")
+        fc.append(f"[{oi}:v]format=rgba,fade=t=in:st={cs:.3f}:d={fade_d:.2f}:alpha=1,"
+                  f"fade=t=out:st={ce - fade_d:.3f}:d={fade_d:.2f}:alpha=1[capv{oi}]")
         fc.append(f"[{vmap}][capv{oi}]overlay=0:0:enable='between(t,{cs:.3f},{ce:.3f})'[vo{oi}]")
         vmap = f"vo{oi}"
         cards.append(kind)
+
+    subs = _render_sub_cards(clips, starts, eff, placed, project_dir, font)
+    for png, cs, ce, _txt in subs:
+        inputs += ["-loop", "1", "-t", f"{total:.3f}", "-i", png]
+        oi = ninp
+        ninp += 1
+        fc.append(f"[{oi}:v]format=rgba,fade=t=in:st={cs:.3f}:d=0.05:alpha=1,"
+                  f"fade=t=out:st={max(cs, ce - 0.06):.3f}:d=0.06:alpha=1[subv{oi}]")
+        fc.append(f"[{vmap}][subv{oi}]overlay=0:0:enable='between(t,{cs:.3f},{ce:.3f})'[vos{oi}]")
+        vmap = f"vos{oi}"
+    if subs:
+        print(f"  subtitles: burned {len(subs)} spoken Hindi line(s)")
 
     if placed:                       # where each card landed, for QC to re-check by face
         # The window is in PRE-speed reel time; QC samples these times against the SHIPPED cut,
@@ -848,6 +1278,15 @@ def build(project_dir, clips_dir=None, absorb=True):
                     for k, w in placed.items()}
             with open(os.path.join(project_dir, "caption_place.json"), "w") as f:
                 json.dump(conv, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+    if subs:
+        try:
+            _sp = _speed(project_dir, pre_trim_len=total)
+            sub_meta = [{"start": round(cs / _sp, 3), "end": round(ce / _sp, 3), "text": txt}
+                        for _, cs, ce, txt in subs]
+            with open(os.path.join(project_dir, "sub_intervals.json"), "w", encoding="utf-8") as f:
+                json.dump(sub_meta, f, ensure_ascii=False, indent=1)
         except OSError:
             pass
 
@@ -904,6 +1343,7 @@ def build(project_dir, clips_dir=None, absorb=True):
                   f"target {BED_TARGET_DB:+.0f})")
         fc.append(f"[{mi}:a]atrim={skip:.3f}:{skip + total:.3f},asetpts=PTS-STARTPTS,"
                   "aformat=sample_rates=48000:channel_layouts=stereo,"
+                  "equalizer=f=2800:t=q:w=0.9:g=-3.5,"
                   f"volume={vol:g},afade=t=in:st=0:d=1.4,"
                   f"afade=t=out:st={max(0.0, total - 1.6):.3f}:d=1.6[bed]")
         fc.append(f"[{aprev}][bed]amix=inputs=2:normalize=0:dropout_transition=0[scored]")
@@ -923,10 +1363,11 @@ def build(project_dir, clips_dir=None, absorb=True):
         out_len = total / speed
         print(f"  pace: {speed:g}x -> {out_len:.2f}s")
 
+    out_fps = max(24, int(round(src_fps * speed)))
     subprocess.run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(fc),
                     "-map", f"[{vmap}]", "-map", f"[{amap}]",
                     "-c:v", "libx264", "-profile:v", "high", "-level", "4.0",
-                    "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-r", "30",
+                    "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-r", str(out_fps),
                     "-video_track_timescale", "90000", "-c:a", "aac", "-b:a", "192k",
                     "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out],
                    check=True, capture_output=True)
@@ -958,12 +1399,20 @@ def build(project_dir, clips_dir=None, absorb=True):
     except OSError:
         pass
     print(f"OK -> {out}  ({_dur(out):.2f}s, {n} clips, {', '.join(layers)})  VERIFIED")
+    if os.environ.get("HD_UPSCALE", "1") != "0":
+        hd_out = os.path.join(project_dir, "final_hd.mp4")
+        try:
+            upscale_hd(out, hd_out)
+            print(f"OK -> {hd_out}  (1080x1920 HD master)")
+        except Exception as e:  # noqa: BLE001 — HD upscale must never break the verified cut
+            print(f"  HD upscale skipped ({str(e)[:90]})")
     # ---- the folder is the deliverable: the cover and the publishing sheet are part of the
     #      build, so the next reel has them because the pipeline wrote them (see publishing.py).
     #      Never fatal and never silent: the cut, the gate and the sign-off are unaffected.
     try:
         import publishing
         publishing.pack(project_dir)
+        publishing.export_bundle(project_dir)
     except Exception as e:  # noqa: BLE001 — a missing pack must not cost a finished cut
         print(f"  publishing pack skipped ({str(e)[:90]}) — write it later with "
               f"python3 automation/publishing.py {project_dir}")
@@ -976,6 +1425,9 @@ if __name__ == "__main__":
     if "--selfcheck" in sys.argv:
         os.environ["STYLE_CHECK"] = "0"                 # offline: no vision gateway
         os.environ["PUBLISH_LLM"] = "0"                 # offline: no LLM for the publish sheet
+        os.environ["HD_UPSCALE"] = "0"                  # tested explicitly once below (keep build fast)
+        os.environ["SUBTITLES_ASR"] = "0"               # avoid running Whisper again on final_veo in test
+        BURNED_SUBS = False                             # synthetic sine clips lack Hindi speech
         _absorb = lambda _d: None                       # never touch the real brain from a test
         d = tempfile.mkdtemp()
         pdir, cdir = os.path.join(d, "demo"), os.path.join(d, "clips", "demo")
@@ -1159,6 +1611,41 @@ if __name__ == "__main__":
         assert _speed(pdir) == 1.0, "an unusable speed must fall back to the native pace"
         print(f"OK: declared pace applied ({plain:.2f}s -> {_dur(fast):.2f}s), "
               "cards intact, an out-of-range speed ignored")
+        hd_test = os.path.join(pdir, "final_hd.mp4")
+        upscale_hd(fast, hd_test)
+        dims = _run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=width,height", "-of", "csv=p=0", hd_test]).stdout.strip()
+        assert dims == "1080,1920", f"HD upscale wrong dimensions: {dims!r}"
+        print(f"OK: HD master upscale verified ({dims})")
+        assert "crop=" in _crop_filter({"punch_in": 1.1}), "_crop_filter must build punch-in filter"
+        # Verify 24fps * 1.0833 -> exact 26fps parity & >5.5s silent beat trim cap
+        s8 = os.path.join(xdir, "silent_8s.mp4")
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=s=720x1280:r=24:d=8",
+                        "-f", "lavfi", "-i", "anoisesrc=c=pink:a=0.002:d=8",
+                        "-pix_fmt", "yuv420p", "-shortest", s8], check=True, capture_output=True)
+        sc_clips, sc_cut, _, sc_wordless = compress_gaps([s8], src_fps=24)
+        assert len(sc_wordless) == 1 and 2.8 <= _dur(sc_clips[0]) <= SILENT_BEAT_MAX + 0.3, \
+            f"8s silent beat was not capped to ~{SILENT_BEAT_MAX}s (got {_dur(sc_clips[0]):.2f}s)"
+        for _tmp in sc_clips:
+            if _tmp.endswith(".gap.mp4") and os.path.exists(_tmp):
+                os.remove(_tmp)
+        f24 = os.path.join(d, "f24")
+        os.makedirs(f24)
+        for _i in range(2):
+            subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=s=720x1280:r=24:d=4",
+                            "-f", "lavfi", "-i", "sine=frequency=440:d=4",
+                            "-pix_fmt", "yuv420p", "-shortest",
+                            os.path.join(f24, f"clip_{_i:03d}.mp4")], check=True, capture_output=True)
+        json.dump({"hook": {"lines": ["टेस्ट"]}, "cta": {"lines": ["पूछिए"]}},
+                  open(os.path.join(f24, "captions.json"), "w", encoding="utf-8"))
+        json.dump({"speed": 1.0833}, open(os.path.join(f24, "identity.json"), "w"))
+        out26 = build(f24, clips_dir=f24)
+        assert _src_fps(out26) == 26, f"expected 26 fps for 24*1.0833, got {_src_fps(out26)}"
+        ins_mp4 = os.path.join(pdir, "ins_test.mp4")
+        render_insert({"title": "बाज़ार की लिस्ट", "lines": ["१. दूध", "२. दवाई"]}, 2.0, pdir, ins_mp4)
+        assert os.path.exists(ins_mp4) and _dur(ins_mp4) >= 1.8, "HTML insert plate failed to render"
+        print(f"OK: 24->26fps zero-judder verified, 8s silent beat capped to {SILENT_BEAT_MAX}s, "
+              f"HTML insert rendered ({_dur(ins_mp4):.2f}s)")
         raise SystemExit(0)
 
     if len(sys.argv) < 2:

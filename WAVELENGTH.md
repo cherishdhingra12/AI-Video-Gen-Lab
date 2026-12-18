@@ -12,12 +12,9 @@ and **a viral pull**, made as **3-D animation**.
 Made for an **Indian audience** — the references, the humour, the family shapes and the setting
 are Indian, and a line that only lands for a non-Indian viewer is the wrong line.
 
-- **Speech is Hindi.** Every spoken line, in every clip, in Hindi.
-- **On-screen text is Hindi (Devanagari) or Hinglish (Roman-script Hindi)** — whichever reads
-  better for that line. Devanagari carries the hook and the moral; Hinglish suits the casual,
-  comic and conversational lines. Never English-only.
-- Hindi here means the Hindi people actually speak — everyday register, not literary or
-  Sanskritised. Slang and a natural Hinglish mix in dialogue are correct, not flaws.
+- **Speech is conversational Hinglish.** Every spoken line is natural everyday Hindi + English as people actually speak in Indian homes, written in **Roman script (Hinglish)** so pan-Indian and global audiences connect effortlessly.
+- **On-screen text (hook, moral, CTA, subtitles) is Hinglish or English ONLY (Roman script — no Devanagari).** Crisp, scannable, mobile-first phrasing; never stiff literary translation.
+- **Titles, descriptions, hashtags, and keywords MUST be Hinglish or English ONLY** — maximizes Instagram/YouTube search discovery across wider audiences.
 
 ---
 
@@ -89,11 +86,9 @@ Silent beats are allowed and often better — a card can carry a line nobody spe
 
 ## 4. Captions — added at assembly, in the frame's empty band
 
-On-screen text is generated *after* the clips, in **Devanagari**. Rotate the display face —
-never repeat the previous reel's font (`identity.json` records it):
+On-screen text is generated *after* the clips, in **Hinglish or English (Roman script)**. Rotate the display look (`editorial`, `rounded`, `serif` — never repeat the previous reel's style verbatim, `identity.json` records it):
 
-Baloo 2 (rounded) · Mukta Vaani (rounded) · Rozha One (display serif) · Tiro Devanagari Hindi ·
-Devanagari Sangam MN
+SF Pro Display · Avenir Next · Kohinoor Devanagari · Mukta Mahee · Georgia · Devanagari Sangam MN
 
 Place each card in the **emptiest band of the frame it sits over** — sample the frames beneath
 the card, find where there is no face and no detailed business, and put it there. **Never over a

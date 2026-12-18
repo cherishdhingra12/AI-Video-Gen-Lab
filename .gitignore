@@ -25,6 +25,7 @@ automation/.harvest.log
 # music cache + download scratch (the library itself IS committed — it is the archive of record)
 music/.analysis.json
 music/.candidates/
+music/discovered/
 
 # freebuff tool scratch (unreferenced)
 .freebuff/

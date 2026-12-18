@@ -36,10 +36,11 @@ CHROME = os.environ.get("CHROME_BIN", "/Applications/Google Chrome.app/Contents/
 FACE_COST = 40.0             # the cost of one face pixel: nothing in the frame outranks a face
 FACE_SAMPLES = 6             # frames sampled across the card's window for the face boxes
 
-# The wavelength's rotating Devanagari faces, by feel rather than by name.
+# Modern editorial faces for Roman Hinglish/English with sleek Devanagari fallbacks.
 FONTS = {
-    "rounded": '"Baloo 2","Mukta Vaani","Kohinoor Devanagari",sans-serif',
-    "serif": '"Rozha One","Tiro Devanagari Hindi","Devanagari Sangam MN",serif',
+    "editorial": '"SF Pro Display","Avenir Next","Kohinoor Devanagari",".SF Devanagari",sans-serif',
+    "rounded": '"SF Pro Rounded","Avenir Next","Mukta Mahee","Kohinoor Devanagari",sans-serif',
+    "serif": '"New York","Georgia","ITF Devanagari","Devanagari Sangam MN",serif',
 }
 
 
@@ -201,12 +202,12 @@ def card_height(lines, font, width, **style):
     probe = os.path.join(tempfile.mkdtemp(), "probe.png")
     render(lines, probe, y=0, font=font, width=width, **style)
     a = np.asarray(Image.open(probe).convert("RGBA"))[..., 3]
-    rows = np.where(a.max(axis=1) > 8)[0]
+    rows = np.where(a.max(axis=1) > 0)[0]
     return int(rows.max() - rows.min() + 1) if len(rows) else 220
 
 
-def render(lines, out, y, font="rounded", size=41, color="#FFF3D6", bg="rgba(18,16,14,0.72)",
-           width=560, left=None):
+def render(lines, out, y, font="editorial", size=38, color="#FFFFFF", bg="radial",
+           width=600, left=None):
     """Write one card to a transparent PNG at (left, y). lines = a short list of strings —
     Devanagari or Roman Hinglish, whichever the line reads better in (WAVELENGTH.md)."""
     # A RELATIVE out path must work: it is turned into a file:// URL below, and `file://x/y.html`
@@ -216,14 +217,23 @@ def render(lines, out, y, font="rounded", size=41, color="#FFF3D6", bg="rgba(18,
     out = os.path.abspath(out)
     left = (W - width) // 2 if left is None else left
     body = "".join(f"<p>{ln}</p>" for ln in lines if ln.strip())
+    if bg in ("radial", "none", "transparent", ""):
+        bg_css = ("background:radial-gradient(closest-side at center,"
+                  "rgba(12,11,10,0.44) 0%,rgba(12,11,10,0.16) 58%,rgba(12,11,10,0) 92%)")
+        box_css = "padding:20px 28px;border-radius:24px"
+        shadow_css = "text-shadow:0 2px 10px rgba(0,0,0,0.92),0 6px 24px rgba(0,0,0,0.62)"
+    else:
+        bg_css = f"background:{bg};box-shadow:0 10px 30px rgba(0,0,0,0.28)"
+        box_css = "padding:26px 32px;border-radius:16px"
+        shadow_css = "text-shadow:0 2px 8px rgba(0,0,0,0.45)"
     html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
   html,body{{margin:0;width:{W}px;height:{H}px;background:transparent;overflow:hidden}}
   .card{{box-sizing:border-box;position:absolute;top:{int(y)}px;left:{int(left)}px;
-    width:{width}px;padding:34px 38px;border-radius:18px;background:{bg};
-    font-family:{FONTS.get(font, FONTS['rounded'])};text-align:center;
-    box-shadow:0 10px 30px rgba(0,0,0,0.28)}}
-  p{{margin:0;color:{color};font-size:{size}px;line-height:1.5;font-weight:600}}
-  p+p{{margin-top:8px}}
+    width:{width}px;{box_css};{bg_css};
+    font-family:{FONTS.get(font, FONTS['editorial'])};text-align:center}}
+  p{{margin:0;color:{color};font-size:{size}px;line-height:1.42;font-weight:600;
+    letter-spacing:0.01em;{shadow_css}}}
+  p+p{{margin-top:6px}}
 </style></head><body><div class="card">{body}</div>
 <script>
 // A card must FIT. CARD_CHARS counts characters, which is a fair proxy for Devanagari and a bad

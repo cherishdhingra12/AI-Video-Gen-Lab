@@ -229,13 +229,13 @@ def _fallback(facts):
             "youtube_title_alt": f"{facts.get('title', '')} | Standard Sunrise Foundation",
             "caption": caption.strip(),
             "youtube_description": f"{hook}\n\n{moral}\n\n{addr}".strip(),
-            "tags": f"{facts.get('title', '')}, hindi emotional story, hindi reels, "
-                    "old age care, ngo india, standard sunrise foundation",
-            "keywords": f"{facts.get('title', '')}, hindi emotional reel, hindi kahani, "
-                        "motivational hindi story, respect elders, call your parents",
-            "hashtags": "#StandardSunriseFoundation #HindiReels #EmotionalReels #HindiKahani "
-                        "#OldAgeCare #FamilyValues #CallYourParents #NGOIndia #Reels #Shorts "
-                        "#कहानी #बुज़ुर्ग #भारत"}
+            "tags": f"{facts.get('title', '')}, hinglish emotional story, emotional reels, "
+                    "indian family values, elderly care, ngo india, standard sunrise foundation",
+            "keywords": f"{facts.get('title', '')}, hinglish emotional reel, heartwarming story, "
+                        "elder care india, family bonding, relatable indian reels, respect elders",
+            "hashtags": "#StandardSunriseFoundation #HinglishReels #EmotionalReels #IndianStories "
+                        "#ElderlyCare #FamilyValues #HeartTouching #RelatableReels #NGOIndia "
+                        "#DadiLove #ReelsIndia #Shorts"}
 
 
 def _sheet_text(project_dir, copy, facts):
@@ -278,7 +278,7 @@ Deliverables in this folder: {', '.join('`%s`' % f for f in present)}.
 
 ## Titles
 
-**YouTube (searchable Hindi):**
+**YouTube (searchable Hinglish / English):**
 > {copy['youtube_title']}
 
 **YouTube (alt, curiosity):**
@@ -361,6 +361,99 @@ def sheet(project_dir, force=False):
     return out
 
 
+def _fmt_srt_ts(t: float) -> str:
+    t = max(0.0, float(t))
+    ms = int(round((t - int(t)) * 1000))
+    if ms >= 1000:
+        t += 1.0
+        ms = 0
+    s = int(t) % 60
+    m = (int(t) // 60) % 60
+    h = int(t) // 3600
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def subtitles_srt(project_dir, out_path=None):
+    """Write `subtitles.srt` from Whisper timestamps (when available) or shotlist dialogue."""
+    live = _final(project_dir)
+    if not live:
+        return None
+    dur = _dur(live)
+    segs = _load(project_dir, "sub_intervals.json", []) or []
+    if os.environ.get("SUBTITLES_ASR", "1") != "0" and not segs:
+        try:
+            import assemble
+            segs = [s for s in assemble._transcribe(live) if (s.get("text") or "").strip()]
+        except Exception:
+            segs = []
+    # Keep SRT output in Hinglish / English (Roman script) for wider audience reach.
+    try:
+        import assemble as _asm
+        for s in segs:
+            if s.get("text"):
+                s["text"] = _asm._to_hinglish(s["text"])
+    except Exception:
+        pass
+    if not segs:
+        shot = _load(project_dir, "shotlist.json", {}) or {}
+        lines = [(c.get("dialogue") or "").strip() for c in (shot.get("clips") or [])
+                 if (c.get("dialogue") or "").strip()]
+        if not lines or dur <= 0:
+            return None
+        step = dur / len(lines)
+        segs = [{"start": i * step + 0.1, "end": (i + 1) * step - 0.1, "text": ln}
+                for i, ln in enumerate(lines)]
+    out = out_path or os.path.join(project_dir, "subtitles.srt")
+    blocks = []
+    for idx, s in enumerate(segs, 1):
+        blocks.append(f"{idx}\n{_fmt_srt_ts(s['start'])} --> {_fmt_srt_ts(s['end'])}\n{s['text'].strip()}\n")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n".join(blocks))
+    return out
+
+
+def export_bundle(project_dir):
+    """Package ready-to-upload reel deliverables (`projects/<name>/export/`) with Shorts/Reels checks."""
+    import shutil
+    hd = os.path.join(project_dir, "final_hd.mp4")
+    live = hd if os.path.exists(hd) else _final(project_dir)
+    if not live:
+        return None
+    exp = os.path.join(project_dir, "export")
+    os.makedirs(exp, exist_ok=True)
+    name = os.path.basename(os.path.abspath(project_dir))
+    vid_dst = os.path.join(exp, f"{name}.mp4")
+    shutil.copy2(live, vid_dst)
+    copied = [os.path.basename(vid_dst)]
+    for fn in ("cover.png", "publishing.md"):
+        src = os.path.join(project_dir, fn)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(exp, fn))
+            copied.append(fn)
+    srt = subtitles_srt(project_dir, out_path=os.path.join(project_dir, "subtitles.srt"))
+    if srt and os.path.exists(srt):
+        shutil.copy2(srt, os.path.join(exp, "subtitles.srt"))
+        copied.append("subtitles.srt")
+    dur = _dur(live)
+    size_mb = round(os.path.getsize(live) / (1024 * 1024), 2)
+    manifest = {
+        "project": name,
+        "video": os.path.basename(live),
+        "duration_s": round(dur, 2),
+        "size_mb": size_mb,
+        "files": copied,
+        "platforms": {
+            "youtube_shorts": {"ok": dur <= 60.0, "max_duration_s": 60},
+            "instagram_reels": {"ok": dur <= 90.0 and size_mb <= 250.0, "max_duration_s": 90, "max_size_mb": 250},
+        },
+        "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with open(os.path.join(exp, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    print(f"  export: {exp} ({', '.join(copied)}; {dur:.1f}s / {size_mb} MB)")
+    return exp
+
+
 def pack(project_dir, force=False):
     """The whole pack for one reel. Both halves are independent and neither raises: a reel keeps
     its cut, its gate and its sign-off whatever happens here."""
@@ -385,6 +478,8 @@ def main(argv):
     for d in args:
         print(f"{os.path.basename(d.rstrip('/'))}:")
         pack(d, force="--force" in argv)
+        if "--export" in argv:
+            export_bundle(d)
     return 0
 
 
@@ -522,8 +617,24 @@ def _selfcheck():
     # asking for something nothing writes
     assert "cover.png" in REQUIRED and "publishing.md" in REQUIRED and "final.mp4" in OPTIONAL
     assert len(set(REQUIRED)) == len(REQUIRED), "the contract has a duplicate"
+    _sub_knob = os.environ.get("SUBTITLES_ASR")
+    os.environ["SUBTITLES_ASR"] = "0"
+    try:
+        json.dump({"title": "दादाजी की कहानी", "clips": [
+            {"idx": 0, "dialogue": "दादाजी, चाय ठंडी हो रही है।"},
+            {"idx": 1, "dialogue": "बस अभी आ रहा हूँ बेटा।"},
+        ]}, open(os.path.join(pdir, "shotlist.json"), "w"), ensure_ascii=False)
+        exp = export_bundle(pdir)
+        assert exp and os.path.exists(os.path.join(exp, "subtitles.srt")), "export bundle must emit subtitles.srt"
+        man = json.load(open(os.path.join(exp, "manifest.json"), encoding="utf-8"))
+        assert man["platforms"]["youtube_shorts"]["ok"] and man["platforms"]["instagram_reels"]["ok"], man
+    finally:
+        if _sub_knob is None:
+            os.environ.pop("SUBTITLES_ASR", None)
+        else:
+            os.environ["SUBTITLES_ASR"] = _sub_knob
     print("OK: the pack — a real frame for the cover, the hook inside the grid square, and a "
-          "complete sheet that survives an outage and an owner's edits")
+          "complete sheet that survives an outage and an owner's edits (+ SRT + export bundle)")
     print("publishing --selfcheck OK")
     return 0
 
