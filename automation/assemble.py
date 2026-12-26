@@ -199,10 +199,56 @@ def _has_voice(p):
     return False
 
 
+def _voiced_mask_16k(p):
+    """Return (0.05s bin duration, per-bin voice-band dB array, threshold dB) or (0.05, None, -40.0)."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", p, "-af",
+                          "highpass=f=250,lowpass=f=3500", "-f", "s16le", "-ac", "1", "-ar",
+                          "16000", "-"], capture_output=True).stdout
+    a = np.frombuffer(raw, "<i2").astype(np.float32) / 32768.0
+    step = 800  # 0.05s at 16kHz
+    k = len(a) // step
+    if k < 4:
+        return 0.05, None, -40.0
+    db = 20 * np.log10(np.sqrt((a[:k * step].reshape(k, step) ** 2).mean(1)) + 1e-12)
+    thr = max(-42.0, float(np.percentile(db, 95)) - 18.0)
+    return 0.05, db, thr
+
+
+def _clamp_tokens(clip_path: str, tokens: list) -> list:
+    """Clamp Whisper words that stretch over long internal silences (e.g. a 4.5s silent walk)."""
+    if not tokens:
+        return tokens
+    bin_s, db, thr = _voiced_mask_16k(clip_path)
+    if db is None:
+        return tokens
+    out = []
+    for s, e, txt in tokens:
+        s0, e0 = float(s), float(e)
+        if e0 - s0 > 0.70:
+            i0 = max(0, int(s0 / bin_s))
+            i1 = min(len(db), int(np.ceil(e0 / bin_s)))
+            sub = db[i0:i1]
+            if len(sub) >= 6:
+                v_idx = np.where(sub >= thr)[0]
+                if len(v_idx):
+                    # Split silent head if a trailing burst sits at the end of a long word stretch.
+                    breaks = np.where(np.diff(v_idx) > 8)[0]  # >0.4s silent gap inside word
+                    seg_start = v_idx[breaks[-1] + 1] if len(breaks) else v_idx[0]
+                    seg_end = v_idx[-1]
+                    vs = s0 + seg_start * bin_s
+                    ve = min(e0, s0 + (seg_end + 1) * bin_s + 0.06)
+                    if vs - s0 >= 0.35:
+                        s0 = max(s0, vs - 0.06)
+                    if e0 - ve >= 0.40 and ve > s0 + 0.12:
+                        e0 = ve
+        out.append([round(s0, 3), round(max(s0 + 0.08, e0), 3), txt])
+    return out
+
+
 def _keep_windows(p):
     """The ONE span of a clip to keep, in the clip's own time: from PRE before its first line to
-    POST after its last, and nothing else. Uses silencedetect plus ASR word bounds so Veo Foley
-    noise (footsteps, door creaks, room tone) cannot trap a reel in >1.2s of unvoiced dead air."""
+    POST after its last, and nothing else. Uses silencedetect plus VAD-clamped ASR word bounds
+    so Veo Foley noise and stretched silence tokens cannot trap a reel in >2s of dead air."""
     if not _has_voice(p):
         return None
     d = _dur(p)
@@ -210,15 +256,23 @@ def _keep_windows(p):
     a = max(0.0, sil[0][1] - PRE) if (sil and sil[0][0] <= 0.15) else 0.0
     b = min(d, sil[-1][0] + POST) if (sil and sil[-1][1] >= d - 0.15) else d
     # Foley/ambience louder than TRIM_DB hides unvoiced heads and tails from silencedetect;
-    # cached Whisper word bounds recover the true speech window without cutting into spoken words.
+    # VAD-clamped Whisper word bounds recover the true speech window without cutting words.
     try:
         segs = _transcribe(p)
-        words = [w for s in (segs or []) for w in (s.get("words") or [])]
+        raw_words = [[float(w["start"]), float(w["end"]), (w.get("word") or "").strip()]
+                     for s in (segs or []) for w in (s.get("words") or []) if (w.get("word") or "").strip()]
+        words = _clamp_tokens(p, raw_words)
         if words:
-            w0 = min(float(w["start"]) for w in words)
-            w1 = max(float(w["end"]) for w in words)
-            if a == 0.0 and w0 > 1.2:
-                a = max(0.0, w0 - PRE)
+            # If 1-2 brief head tokens precede a >=2.2s dead-air silent gap, trim to the main spoken phrase.
+            gap_idx = next((i for i in range(len(words) - 1) if words[i + 1][0] - words[i][1] >= 2.2), None)
+            if gap_idx is not None and gap_idx <= 1 and words[gap_idx][1] - words[0][0] <= 0.85 and len(words) - (gap_idx + 1) >= 3:
+                w0 = words[gap_idx + 1][0]
+                a = max(a, max(0.0, w0 - PRE))
+            else:
+                w0 = min(w[0] for w in words)
+                if a == 0.0 and w0 > 1.2:
+                    a = max(0.0, w0 - PRE)
+            w1 = max(w[1] for w in words)
             if b >= d - 0.15 and w1 < d - (POST + 0.40):
                 b = min(b, w1 + POST)
     except Exception:  # noqa: BLE001 — ASR unavailable falls back to silencedetect only
@@ -675,23 +729,57 @@ def _phrase_chunks(tokens, max_words=5):
             cur = []
     if cur:
         raw_chunks.append(cur)
-    # Merge or rebalance a 1-2 word orphan chunk so subtitles never flash single leftover words.
+    # Merge or rebalance a 1-2 word orphan chunk only when adjacent words are not separated by a >=1.0s silence.
     i = 0
     while i < len(raw_chunks):
         if len(raw_chunks[i]) <= 2 and len(raw_chunks) > 1:
-            if i > 0 and len(raw_chunks[i - 1]) + len(raw_chunks[i]) <= 6:
+            gap_prev = (raw_chunks[i][0][0] - raw_chunks[i - 1][-1][1]) if i > 0 else 9.0
+            gap_next = (raw_chunks[i + 1][0][0] - raw_chunks[i][-1][1]) if i + 1 < len(raw_chunks) else 9.0
+            if i > 0 and gap_prev < 1.0 and len(raw_chunks[i - 1]) + len(raw_chunks[i]) <= 6:
                 raw_chunks[i - 1].extend(raw_chunks.pop(i))
                 continue
-            elif i > 0:
+            elif i > 0 and gap_prev < 1.0:
                 merged = raw_chunks[i - 1] + raw_chunks.pop(i)
                 mid = len(merged) // 2
                 raw_chunks[i - 1:i] = [merged[:mid], merged[mid:]]
                 continue
-            elif i + 1 < len(raw_chunks) and len(raw_chunks[i]) + len(raw_chunks[i + 1]) <= 6:
+            elif i + 1 < len(raw_chunks) and gap_next < 1.0 and len(raw_chunks[i]) + len(raw_chunks[i + 1]) <= 6:
                 raw_chunks[i].extend(raw_chunks.pop(i + 1))
                 continue
         i += 1
     return raw_chunks
+
+
+def _map_script_to_voiced_tokens(script_words: list, tokens: list) -> list:
+    """Align canonical Hinglish words across clamped voiced spans without stretching over internal silences."""
+    if not tokens:
+        return []
+    if len(script_words) == len(tokens):
+        return [[t[0], t[1], _to_hinglish(sw)] for t, sw in zip(tokens, script_words)]
+    # Group tokens into continuous voiced phrases split at pauses >= 0.85s
+    spans = [[tokens[0][0], tokens[0][1], 1]]
+    for t in tokens[1:]:
+        if t[0] - spans[-1][1] >= 0.85:
+            spans.append([t[0], t[1], 1])
+        else:
+            spans[-1][1] = max(spans[-1][1], t[1])
+            spans[-1][2] += 1
+    tot_w = sum(sp[2] for sp in spans)
+    n_sw = len(script_words)
+    out = []
+    pos = 0
+    for idx, (s0, e0, cnt) in enumerate(spans):
+        take = (n_sw - pos) if idx == len(spans) - 1 else max(1, round(n_sw * cnt / tot_w))
+        slice_w = script_words[pos:pos + take]
+        pos += take
+        if not slice_w:
+            continue
+        dur = max(0.25, e0 - s0)
+        for j, sw in enumerate(slice_w):
+            ws = round(s0 + (j / len(slice_w)) * dur, 3)
+            we = round(s0 + ((j + 1) / len(slice_w)) * dur, 3)
+            out.append([ws, max(ws + 0.08, we), _to_hinglish(sw)])
+    return out
 
 
 def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
@@ -732,22 +820,13 @@ def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
                         tokens.append([s0 + idx * step, s0 + (idx + 1) * step, wt])
         if len(tokens) < 3:
             continue
-        # Align canonical shotlist Hinglish words onto Whisper timestamps proportionally.
+        tokens = _clamp_tokens(clip_path, tokens)
+        # Align canonical shotlist Hinglish words across clamped voiced spans (no stretch over pauses).
         m_idx = re.search(r"clip_(\d+)", os.path.basename(clip_path))
         orig_idx = int(m_idx.group(1)) if m_idx else ci
         script_words = (dlg_map.get(orig_idx) or "").split()
-        if script_words and len(script_words) == len(tokens):
-            for k, sw in enumerate(script_words):
-                tokens[k][2] = _to_hinglish(sw)
-        elif script_words and len(script_words) >= 3:
-            s_tot, e_tot = tokens[0][0], tokens[-1][1]
-            span = max(0.3, e_tot - s_tot)
-            tokens = [
-                [round(s_tot + (k / len(script_words)) * span, 3),
-                 round(s_tot + ((k + 1) / len(script_words)) * span, 3),
-                 _to_hinglish(sw)]
-                for k, sw in enumerate(script_words)
-            ]
+        if script_words and len(script_words) >= 3:
+            tokens = _map_script_to_voiced_tokens(script_words, tokens)
         else:
             for k in range(len(tokens)):
                 tokens[k][2] = _to_hinglish(tokens[k][2])
@@ -1240,7 +1319,7 @@ def build(project_dir, clips_dir=None, absorb=True):
                 try:
                     _vmod = _vision()
                     _fr_bytes = []
-                    for _frac in (0.40, 0.70, 0.88):
+                    for _frac in (0.10, 0.25, 0.45, 0.65, 0.85):
                         _r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{eff[i] * _frac:.3f}",
                                              "-i", clips[i], "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
                                             capture_output=True)
@@ -1256,12 +1335,30 @@ def build(project_dir, clips_dir=None, absorb=True):
                     if _hits:
                         import io as _io
                         _iw, _ih = Image.open(_io.BytesIO(_fr_bytes[0])).size
-                        _x0 = max(2, min(h[0] for h in _hits) - 6)
-                        _y0 = max(2, min(h[1] for h in _hits) - 6)
-                        _x1 = min(_iw - 2, max(h[0] + h[2] for h in _hits) + 6)
-                        _y1 = min(_ih - 2, max(h[1] + h[3] for h in _hits) + 6)
-                        if 0 < (_x1 - _x0) <= 280 and 0 < (_y1 - _y0) <= 95:
-                            cf = f"delogo=x={_x0}:y={_y0}:w={_x1 - _x0}:h={_y1 - _y0}"
+                        _clusters = []
+                        for _hx, _hy, _hw, _hh, _ht in _hits:
+                            _placed = False
+                            for _cl in _clusters:
+                                _cx0 = min(c[0] for c in _cl)
+                                _cy0 = min(c[1] for c in _cl)
+                                _cx1 = max(c[0] + c[2] for c in _cl)
+                                _cy1 = max(c[1] + c[3] for c in _cl)
+                                if _hx <= _cx1 + 60 and _hx + _hw >= _cx0 - 60 and _hy <= _cy1 + 30 and _hy + _hh >= _cy0 - 30:
+                                    _cl.append((_hx, _hy, _hw, _hh, _ht))
+                                    _placed = True
+                                    break
+                            if not _placed:
+                                _clusters.append([(_hx, _hy, _hw, _hh, _ht)])
+                        _dels = []
+                        for _cl in _clusters:
+                            _x0 = max(2, min(h[0] for h in _cl) - 6)
+                            _y0 = max(2, min(h[1] for h in _cl) - 6)
+                            _x1 = min(_iw - 2, max(h[0] + h[2] for h in _cl) + 6)
+                            _y1 = min(_ih - 2, max(h[1] + h[3] for h in _cl) + 6)
+                            if 0 < (_x1 - _x0) <= 280 and 0 < (_y1 - _y0) <= 95:
+                                _dels.append(f"delogo=x={_x0}:y={_y0}:w={_x1 - _x0}:h={_y1 - _y0}")
+                        if _dels:
+                            cf = ",".join(_dels)
                             print(f"  clip {i} ({c_base}): autonomous OCR healed baked text '{_hits[0][4]}' -> {cf}")
                 except Exception:
                     pass
@@ -1305,16 +1402,19 @@ def build(project_dir, clips_dir=None, absorb=True):
     if clips and _has_voice(clips[-1]):
         try:
             _lsegs = _transcribe(clips[-1]) or []
-            _lwords = [w for s in _lsegs for w in (s.get("words") or [])]
+            _lraw = [[float(w["start"]), float(w["end"]), (w.get("word") or "").strip()]
+                     for s in _lsegs for w in (s.get("words") or []) if (w.get("word") or "").strip()]
+            _lwords = _clamp_tokens(clips[-1], _lraw)
             if _lwords:
-                last_spoken_end = starts[-1] + max(float(w["end"]) for w in _lwords)
+                last_spoken_end = starts[-1] + max(w[1] for w in _lwords)
             elif _lsegs:
                 last_spoken_end = starts[-1] + max(float(s.get("end") or 0.0) for s in _lsegs)
         except Exception:  # noqa: BLE001
             pass
     hold_pad = 0.0
     if n >= 2 and "windows" not in _spec(project_dir)[0] and last_spoken_end >= total - 1.8:
-        hold_pad = round(min(2.6, max(1.9, (last_spoken_end + 2.55) - total)), 3)
+        # Leave ~3.8s after closing speech so Moral (post-payoff) and CTA sit sequentially without spoiling earlier clips
+        hold_pad = round(min(3.85, max(2.2, (last_spoken_end + 3.85) - total)), 3)
         if hold_pad > 0.15:
             new_total = total + hold_pad
             fc.append(f"[{vprev}]tpad=stop_mode=clone:stop_duration={hold_pad:.3f},trim=duration={new_total:.3f},setpts=PTS-STARTPTS[vhold]")
@@ -1322,11 +1422,7 @@ def build(project_dir, clips_dir=None, absorb=True):
             vprev, aprev, total = "vhold", "ahold", new_total
             print(f"  outro: +{hold_pad:.2f}s held pause so closing speech breathes before CTA")
 
-    # ---- cards: hook over the opener, a moral, and the CTA last ----
-    # Each is PLACED against the source clip it sits over, in that clip's own local time.
-    # Fixed offsets off the end of the reel collapse on a short closer (a 5s last clip left the
-    # moral 0.25s, which is worse than no card), so the moral falls back to the clip before the
-    # closer when there is not room for both it and the CTA.
+    # ---- cards: hook over the opener, moral AFTER the closer lands, and CTA last ----
     spec, font = _spec(project_dir)
     windows = []
     if "windows" in spec:
@@ -1334,16 +1430,26 @@ def build(project_dir, clips_dir=None, absorb=True):
             windows.append((w["kind"], int(w.get("clip", n - 1)), float(w["start"]), float(w["end"]), w.get("y")))
     elif n >= 2:
         windows.append(("hook", 0, 0.05, min(starts[1] - 0.12, 4.5), None))
-        cta_len = min(3.4, max(1.6, total * 0.22))
-        c1 = total - 0.35
+        cta_len = min(2.0, max(1.6, total * 0.12)) if hold_pad > 0.15 else min(3.4, max(1.6, total * 0.22))
+        c1 = total - 0.20 if hold_pad > 0.15 else (total - 0.35)
         c0 = max(last_spoken_end + 0.15, c1 - cta_len) if hold_pad > 0.15 else (c1 - cta_len)
         if c1 - c0 < 1.5:
             c0 = max(0.5, c1 - 1.5)
-        mi, m0 = n - 1, max(starts[-1] + 0.55, 0.5)
-        m1 = min(m0 + 6.4, c0 - 0.6)
-        if (hold_pad > 0.15 or m1 - m0 < 1.8) and n >= 3:
-            mi, m0 = n - 2, starts[-2] + 0.55
-            m1 = min(m0 + 4.2, starts[-1] - 0.12)
+        # Land moral on the closing clip right as/after closer speech resolves — never spoil Clip n-2 unless n-1 has no room.
+        if hold_pad > 0.15 and last_spoken_end > starts[-1] + 0.2 and (c0 - (last_spoken_end + 0.05)) >= 1.50:
+            mi = n - 1
+            m0 = last_spoken_end + 0.05
+            m1 = min(m0 + 2.0, c0 - 0.10)
+        elif hold_pad > 0.15 and total - starts[-1] >= 4.0:
+            mi = n - 1
+            m0 = max(starts[-1] + 0.45, last_spoken_end - 1.5)
+            m1 = min(m0 + 2.0, c0 - 0.12)
+        else:
+            mi, m0 = n - 1, max(starts[-1] + 0.55, 0.5)
+            m1 = min(m0 + 6.4, c0 - 0.6)
+            if m1 - m0 < 1.8 and n >= 3:
+                mi, m0 = n - 2, starts[-2] + 0.55
+                m1 = min(m0 + 4.2, starts[-1] - 0.12)
         windows.append(("moral", mi, m0, m1, None))
         windows.append(("cta", n - 1, c0, c1, None))
 

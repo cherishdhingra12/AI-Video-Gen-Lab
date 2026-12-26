@@ -35,7 +35,7 @@ def exec_js(js_code: str) -> str:
         end repeat
     end tell
     '''
-    res = subprocess.run(['osascript', '-e', apple_script], capture_output=True, text=True)
+    res = subprocess.run(['osascript', '-'], input=apple_script, capture_output=True, text=True)
     return res.stdout.strip()
 
 def ensure_in_project():
@@ -113,8 +113,71 @@ def ensure_settings(outputs: str = "x1", model: str = "Veo 3.1 - Lite"):
     exec_js('document.body.click()')
 
 
-def submit_prompt(prompt: str) -> bool:
+def clear_ingredients():
+    """Remove any attached prompt ingredient chips before starting a fresh un-anchored shot."""
+    exec_js('''(function(){
+        const btn = document.querySelector('button[aria-label="Clear prompt"]');
+        if (btn) btn.click();
+    })()''')
+
+
+def attach_anchor(img_path: str) -> bool:
+    """Upload & attach a visual reference frame PNG/JPG as a Flow Ingredient chip for cross-clip consistency."""
+    if not img_path or not os.path.exists(img_path):
+        return False
+    import base64
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", img_path, "-vf", "scale=360:-1",
+         "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "5", "-"],
+        capture_output=True,
+    ).stdout
+    if not raw:
+        return False
+    b64 = base64.b64encode(raw).decode("ascii")
+    name = os.path.basename(img_path).rsplit(".", 1)[0] + ".jpg"
+    js_up = f'''(function(){{
+        const bin = atob({json.dumps(b64)});
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        const f = new File([arr], {json.dumps(name)}, {{type: 'image/jpeg'}});
+        const dt = new DataTransfer();
+        dt.items.add(f);
+        const pm = document.querySelector('div.ProseMirror');
+        if (!pm) return 'no_pm';
+        pm.focus();
+        pm.dispatchEvent(new DragEvent('drop', {{dataTransfer: dt, bubbles: true, cancelable: true}}));
+        return 'dropped';
+    }})()'''
+    if "dropped" not in exec_js(js_up):
+        return False
+    time.sleep(2.2)
+    # Verify chip attached in bar; if uploaded to Recent list only, pick it from Add ingredients
+    has_chip = exec_js(f'''(function(){{
+        return Array.from(document.querySelectorAll('button')).some(b => (b.getAttribute('aria-label')||'').includes({json.dumps(name)})) ? 'yes' : 'no';
+    }})()''')
+    if has_chip == "yes":
+        return True
+    exec_js('''document.querySelector('button[aria-label="Add ingredients to the prompt box"]')?.click()''')
+    time.sleep(0.8)
+    picked = exec_js(f'''(function(){{
+        const it = Array.from(document.querySelectorAll('button.asset-item')).find(b => (b.innerText||'').includes({json.dumps(name)}));
+        if (it) {{ it.click(); return 'picked'; }}
+        return 'miss';
+    }})()''')
+    time.sleep(1.2)
+    exec_js('document.body.click()')
+    return "picked" in picked
+
+
+def submit_prompt(prompt: str, anchor_path: str = None) -> bool:
     dismiss_modals()
+    clear_ingredients()
+    time.sleep(0.4)
+    if anchor_path:
+        if attach_anchor(anchor_path):
+            print(f"    attached visual reference ingredient: {os.path.basename(anchor_path)}")
+        else:
+            print(f"    warning: visual reference upload failed for {os.path.basename(anchor_path)}, submitting text-only")
     js_type = f'''(function(){{
         const pm = document.querySelector("div.ProseMirror");
         if (!pm) return "no ProseMirror";
@@ -318,6 +381,20 @@ def run_pipeline(project: str = "javni-ki-dhun"):
     ensure_in_project()
     ensure_settings("x1", "Veo 3.1 - Lite")
     st = State()
+    shot_p = os.path.join(ROOT, "projects", project, "shotlist.json")
+    if os.path.exists(shot_p):
+        try:
+            import agents
+            with open(shot_p, encoding="utf-8") as f:
+                shot = json.load(f)
+            canon = agents.clip_prompts(shot, site="flow")
+            sync = st.sync_prompts(project, canon)
+            if sync["updated"]:
+                print(f"  [Flow Worker] synced {len(sync['updated'])} queued job prompt(s) to current shotlist: {sync['updated']}")
+            if sync["stale_done"]:
+                print(f"  [Flow Worker] WARNING: rendered clip(s) {sync['stale_done']} have stale world/speaker prompts vs shotlist.json")
+        except Exception as e:
+            print(f"  [Flow Worker] prompt sync skipped ({e})")
     clips = st.project_clips(project)
     
     for job in clips:
@@ -333,9 +410,18 @@ def run_pipeline(project: str = "javni-ki-dhun"):
         print(f"\n[Flow Worker] Rendering {project} Clip {idx}...")
         initial_posters = set(get_posters())
         print(f"  existing posters before submit: {len(initial_posters)}")
-        
+
+        anchor_p = job["first_png"] if "first_png" in job.keys() else None
+        if not anchor_p and idx > 0:
+            c0 = os.path.join(ROOT, "projects", project, "clips", "clip_000.mp4")
+            ref_jpg = os.path.join(ROOT, "projects", project, "clips", "anchor_clip0.jpg")
+            if os.path.exists(c0):
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "1.5", "-i", c0,
+                                "-frames:v", "1", "-q:v", "2", ref_jpg], check=False)
+                if os.path.exists(ref_jpg):
+                    anchor_p = ref_jpg
         st.set_status(job["id"], "submitting", site="flow", account="a1")
-        submit_prompt(job["prompt"])
+        submit_prompt(job["prompt"], anchor_path=anchor_p)
         
         st.set_status(job["id"], "rendering", site="flow", account="a1")
         new_poster = poll_render(initial_posters, timeout=180.0)

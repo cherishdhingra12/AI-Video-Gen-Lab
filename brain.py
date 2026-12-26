@@ -596,6 +596,46 @@ class LocalBrain:
             "severity": "block",
             "source": "owner-standing-rule",
         },
+        {
+            "slug": "two-shot-speaker-lock",
+            "title": "Never misclassify direct Hindi questions as voiceover, and lock ONLY the named speaker's lips in two-shots",
+            "why": "agents._is_narration matched 'Dadaji' in a direct question to him and told Veo 'do NOT lip-sync', so Dadaji's mouth animated Aarav's line. Direct questions must stay dialogue with explicit named speaker + silent listener lips.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "vad-clamped-subtitles",
+            "title": "Clamp stretched Whisper tokens with RMS voice-band VAD and align Hinglish words across voiced spans only",
+            "why": "Whisper stretched single words across 4.8s of silent corridor walking, leaving dead air untrimmed and pushing subtitles 1.5s out of sync with actor lips.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "moral-after-climax",
+            "title": "Never reveal the moral card before the closing clip's payoff punchline resolves",
+            "why": "Pushing moral back onto clip n-2 overlapped Aarav's setup question in ghadiyon-ki-chuppi before Dadaji answered why he stopped the clocks.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "plan-parity-sync",
+            "title": "Keep state.db job prompts strictly synced with shotlist.json so stale rows never ship half-updated casts",
+            "why": "INSERT OR IGNORE kept an older prompt on clip 0 while clips 1-4 used updated tilak/spectacle/speaker rules.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "no-tear-drool-human-closeup",
+            "title": "Keep human emotional close-ups out of PIXAR Object leads and forbid wet lip/drool tear droplets",
+            "why": "Asking for close-up tears near a hand triggered Pixar Object proportions and white saliva/tear blobs on Dadaji's lips and lower eyelids.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
     ]
 
     def cycle(self, project: str = None, auto_promote: bool = True) -> dict:

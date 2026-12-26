@@ -25,6 +25,7 @@ WAL mode + one connection = a power-cut mid-write can't corrupt the file
 import glob
 import json
 import os
+import re
 import sqlite3
 import time
 
@@ -198,13 +199,50 @@ class State:
             "INSERT OR IGNORE INTO jobs(project,idx,prompt,first_png,site,updated) "
             "VALUES(?,?,?,?,?,?)",
             (project, idx, prompt, first_png, site, time.time()))
-        self.db.commit()
-        # rowcount, NOT lastrowid: on an IGNOREd insert lastrowid still holds the PREVIOUS
-        # successful insert (a dup of project A after project B returned B's id).
         if cur.rowcount:
+            self.db.commit()
             return cur.lastrowid
-        return self.db.execute(
-            "SELECT id FROM jobs WHERE project=? AND idx=?", (project, idx)).fetchone()["id"]
+        row = self.db.execute(
+            "SELECT id, status, prompt FROM jobs WHERE project=? AND idx=?", (project, idx)
+        ).fetchone()
+        # Keep non-finished jobs synced with the latest plan instead of preserving stale prompts.
+        if row and row["status"] in ("queued", "failed") and (row["prompt"] or "") != (prompt or ""):
+            self.db.execute(
+                "UPDATE jobs SET prompt=?, first_png=COALESCE(?, first_png), "
+                "site=COALESCE(?, site), updated=? WHERE id=?",
+                (prompt, first_png, site, time.time(), row["id"]))
+        self.db.commit()
+        return row["id"]
+
+    def sync_prompts(self, project: str, prompts: list) -> dict:
+        """Compare canonical shotlist prompts against state.db; update pending rows and flag drifted done clips."""
+        updated, stale_done = [], []
+        rows = self.db.execute(
+            "SELECT id, idx, status, prompt FROM jobs WHERE project=? ORDER BY idx", (project,)
+        ).fetchall()
+        for r in rows:
+            idx = r["idx"]
+            if not (0 <= idx < len(prompts)):
+                continue
+            want = prompts[idx]
+            have = r["prompt"] or ""
+            if have == want:
+                continue
+            if r["status"] in ("queued", "failed"):
+                self.db.execute("UPDATE jobs SET prompt=?, updated=? WHERE id=?",
+                                (want, time.time(), r["id"]))
+                updated.append(idx)
+            elif r["status"] == "done":
+                # Extract SCENE AND CAST lock + speaking mode to spot meaningful spec divergence
+                def _sig(txt):
+                    m_sc = re.search(r"SCENE AND CAST[^:\n]*:\s*([^\n]+)", txt)
+                    vo = "off-camera background voiceover" in txt
+                    return (m_sc.group(1).strip() if m_sc else "", vo)
+                if _sig(have) != _sig(want):
+                    stale_done.append(idx)
+        if updated:
+            self.db.commit()
+        return {"updated": updated, "stale_done": stale_done}
 
     def set_status(self, job_id: int, status: str, site: str = None,
                    account: str = None, video_path: str = None, error: str = None):

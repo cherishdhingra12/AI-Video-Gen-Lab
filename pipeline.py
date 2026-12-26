@@ -212,6 +212,9 @@ def main(st=None):
     # enqueue one job per clip — the durable brain owns them from here
     for i, prompt in enumerate(prompts):
         st.add_job(slug, i, prompt, site=PRIMARY_SITE)
+    sync = st.sync_prompts(slug, prompts) if hasattr(st, "sync_prompts") else {"stale_done": []}
+    if sync.get("stale_done"):
+        print(f"  ! WARNING: done clip(s) {sync['stale_done']} have stale world/speaker prompts vs shotlist — requeue them before stitching")
     st.close()
 
     print(f"  '{shot.get('title')}': {len(prompts)} clips queued  (projects/{slug}/)")

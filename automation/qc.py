@@ -609,6 +609,13 @@ def check_character_consistency(reel):
         res = vision.compare_character(sheet, allow_age_change=True)
     else:
         res = vision.compare_character(sheet)
+    # Full-frame sheet catches secondary cast wardrobe/tilak swaps hidden outside the tight main-face crop.
+    if res and res.get("consistent") and not jump_pos:
+        wsheet = _contact_sheet(present if mixed else frames)
+        if wsheet is not None and wsheet != sheet:
+            wres = vision.compare_character(wsheet)
+            if wres and not wres.get("consistent"):
+                res = wres
     fres = vision.compare_character(_main_face_sheet(flash)) if len(flash) >= 2 else None
     scan = vision.style_scan_cached(frames)
     pairs_drift = [i for i, same in (scan or {}).get("people", {}).items()
@@ -719,6 +726,15 @@ def check_pacing(reel):
                         break
                 except (KeyError, TypeError, ValueError):
                     continue
+            for idx, s in enumerate(subs):
+                try:
+                    dur_s = float(s["end"]) - float(s["start"])
+                    wcnt = len(str(s.get("text") or "").split())
+                    if dur_s > 4.2 and wcnt <= 6:
+                        probs.append(f"subtitle linger/desync: cue {idx + 1} ({dur_s:.1f}s for {wcnt} words) likely spans dead air")
+                        break
+                except (KeyError, TypeError, ValueError):
+                    continue
     return probs[:4]
 
 
@@ -755,6 +771,10 @@ def check_viral_readiness(reel):
                     last_end = float(subs[-1]["end"])
                     if cta_s > 0.0 and cta_s < last_end - 0.35:
                         probs.append(f"cta-over-climax: CTA card starts at {cta_s:.2f}s while closing speech runs until {last_end:.2f}s")
+                    moral_e = float((cp.get("moral") or {}).get("end") or 0.0)
+                    last_start = float(subs[-1]["start"])
+                    if len(subs) >= 3 and moral_e > 0.0 and moral_e < last_start - 0.25:
+                        probs.append(f"moral-before-climax: moral ends at {moral_e:.2f}s before closing payoff starts at {last_start:.2f}s")
                 except Exception:  # noqa: BLE001
                     pass
     shot_p = os.path.join(reel.dir, "shotlist.json")
@@ -1062,6 +1082,26 @@ def check_caption_wording(reel):
     return [Unreviewed(f"caption wording: {p}") for p in out.get("problems") or []]
 
 
+def check_plan_parity(reel):
+    """Detect stale state.db job prompts whose SCENE AND CAST or speaker mode drifted from shotlist.json."""
+    shot_p = os.path.join(reel.dir, "shotlist.json")
+    if not reel.final or not os.path.exists(shot_p):
+        return []
+    try:
+        import agents
+        shot = json.load(open(shot_p, encoding="utf-8"))
+        prompts = agents.clip_prompts(shot, site="flow")
+        st = State()
+        res = st.sync_prompts(reel.name, prompts)
+        st.close()
+        stale = res.get("stale_done") or []
+        if stale:
+            return [f"stale job prompt parity mismatch on rendered clip(s) {stale} vs current shotlist.json — re-queue drifted clip(s) so cast/speaker lock matches"]
+    except Exception:
+        pass
+    return []
+
+
 CHECKS = {"playable": check_playable, "caption-safe-area": check_caption_safe_area,
           "caption-on-face": check_caption_on_face, "caption-wording": check_caption_wording,
           "captions-burned": check_captions_burned,
@@ -1071,6 +1111,7 @@ CHECKS = {"playable": check_playable, "caption-safe-area": check_caption_safe_ar
           "style-uniform": check_style_uniform,
           "character-consistency": check_character_consistency, "pacing": check_pacing,
           "viral-readiness": check_viral_readiness,
+          "plan-parity": check_plan_parity,
           "score-present": check_score_present}
 
 
@@ -1254,6 +1295,9 @@ LESSONS = [
          why="owner instruction 2026-10-06, restated 2026-10-08: prioritise output quality, do "
              "not hold a reel back over licensing questions — but the source row stays in "
              "music/LIBRARY.md so provenance is never lost. Publication is the owner's call"),
+    dict(slug="plan-parity", check_id="plan-parity", severity="block",
+         title="Rendered clips must match the current shotlist.json SCENE AND CAST + speaker locks",
+         why="INSERT OR IGNORE left stale job prompts in state.db when shotlist.json updated (ghadiyon-ki-chuppi clip_000 had NO glasses/tilak and inverted narration while clips 1-4 had them), causing instant character drift and wrong lip-sync."),
     dict(slug="script-craft-story", tier="judgment", severity="warn",
          title="The script is a STORY with a hook — not a list, and never a preface",
          why="owner ask 2026-10-19: the writing is the weakest link. Judged on the five shipped "

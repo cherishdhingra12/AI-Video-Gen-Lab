@@ -607,7 +607,7 @@ _SCHEMA = """{
   "music_want": "one of exactly: bright | playful | warm | neutral | tender | mournful | sombre — where this reel's score sits on the brightness scale. A comic reel is bright; a reel about loss is mournful.",
   "aspect": "9:16",
   "clips": [
-    {"idx": 0, "prompt": "a COMPLETE English text-to-video prompt for ONE ~5s shot: the action + camera move in THIS shot. It will be sent to a frontier video site as-is, with 'world' prepended and 'style' appended automatically. Name ONE gentle camera move (slow push-in / pull-back / pan / drift). Never ask the shot to show text or a caption card, or to move the camera INTO a frame or object.", "dialogue": "the natural conversational Devanagari Hindi line (e.g. 'दादी, यह क्या कर रही हो?') a character SPEAKS ON CAMERA in this shot (write even common words like डॉक्टर/फ़ोन in Devanagari so the video generator pronounces Hindi cleanly — never Roman Hinglish here), or an empty string for a silent beat.", "subtitle": "the exact same spoken line transliterated into clean Roman-script Hinglish (e.g. 'Dadi, yeh kya kar rahi ho?') for viewer subtitles, or empty string if silent."}
+    {"idx": 0, "speaker": "CHARACTER NAME (or narrator/silent)", "prompt": "a COMPLETE English text-to-video prompt for ONE ~5s shot: the action + camera move in THIS shot. It will be sent to a frontier video site as-is, with 'world' prepended and 'style' appended automatically. Name the exact speaking character ('Aarav asks aloud', 'Dadaji replies calmly') when 2 people appear. Name ONE gentle camera move (slow push-in / pull-back / pan / drift). Never ask for text, subtitles, or wet/dripping liquid droplets on lips.", "dialogue": "the natural conversational Devanagari Hindi line (e.g. 'दादी, यह क्या कर रही हो?') a character SPEAKS ON CAMERA in this shot (write even common words like डॉक्टर/फ़ोन in Devanagari so the video generator pronounces Hindi cleanly — never Roman Hinglish here), or an empty string for a silent beat.", "subtitle": "the exact same spoken line transliterated into clean Roman-script Hinglish (e.g. 'Dadi, yeh kya kar rahi ho?') for viewer subtitles, or empty string if silent."}
   ]
 }"""
 
@@ -990,9 +990,34 @@ def _fit(lead: str, body: str, tail: str, chars: int, sep: str, floor: str = "")
 
 
 _NARRATION_MARKERS = re.compile(
-    r'(?:दादाजी|दादी|बाबूजी|नाना|नानी|बुजुर्ग|वह|उसने|उनका|उनकी|उन्हें|बैठे थे|बैठी थीं|गाना बजा|शुरू हुआ|आँखों में चमक|दिलों में नया|यादों को)',
+    r'(?:वह|उसने|उनका|उनकी|उन्हें|बैठे थे|बैठी थीं|गाना बजा|शुरू हुआ|आँखों में चमक|दिलों में नया|यादों को)',
     re.UNICODE
 )
+_DIRECT_ADDRESS = re.compile(
+    r'(?:\?|बेटा|सुनो|कहो|पसंद आया|मेरी|मेरा|मुझे|मुझको|मैं|हम|आप|आपने|आपको|आपका|आपकी|तुम|तुम्हें|तुम्हारा|तुम्हारी|क्यों|कहाँ|कैसे|जी,|नहीं\s+बेटा)',
+    re.UNICODE
+)
+
+
+def _infer_speaker(clip: dict, shot: dict) -> str:
+    """Identify the intended speaking character in a clip from speaker field or action verb."""
+    sp = (clip.get("speaker") or "").strip()
+    if sp:
+        return sp
+    pr = (clip.get("prompt") or "")
+    m = re.search(
+        r"\b([A-Z][a-zA-Z]{2,})\b[^.?!;\n]{0,80}?\b(?:speaks?|asks?|replies|whispers?|answers?|deflects?|delivers?|says)\b",
+        pr,
+    )
+    if m:
+        return m.group(1)
+    world = (shot.get("world") or "")
+    cast = [c for c in re.findall(r"\b([A-Z][A-Z0-9]{2,})\b", world)
+            if c not in ("ONLY", "NO", "ZERO", "NEVER", "AA", "IN", "INDIA", "INDIAN")]
+    for name in cast:
+        if re.search(rf"\b{re.escape(name)}\b", pr, re.I):
+            return name
+    return ""
 
 
 def _is_narration(text: str, clip: dict = None) -> bool:
@@ -1004,7 +1029,7 @@ def _is_narration(text: str, clip: dict = None) -> bool:
     if st in ("dialogue", "speech", "onscreen"):
         return False
     t = text.strip()
-    if re.search(r'\b(बेटा|सुनो|कहो|पसंद आया|मेरी|मेरा|मुझे|मुझको|मैं)\b', t):
+    if _DIRECT_ADDRESS.search(t):
         return False
     return bool(_NARRATION_MARKERS.search(t))
 
@@ -1054,8 +1079,11 @@ def clip_prompts(shot: dict, site: str = "") -> list:
     _CLOSEUP_OF = re.compile(
         r"\b(?:close[- ]up|extreme close[- ]up|tight shot|macro)\b", re.I)
     _OBJECT_WORDS = re.compile(
-        r"\b(?:phone|mobile|smartphone|hand|watch|clock|screen|keyboard|book|cup|"
+        r"\b(?:phone|mobile|smartphone|watch|clock|screen|keyboard|book|cup|"
         r"tablet|laptop|wallet|remote)\b", re.I)
+    _HUMAN_FOCUS = re.compile(
+        r"\b(?:face|eyes?|tear|tears|smile|smiling|hero close[- ]up|father|mother|grandfather|grandmother|grandson|granddaughter|dadaji|dadi|babuji|nana|nani|aarav)\b",
+        re.I)
     # A FLASHBACK gets the same treatment, for a different reason. Veo photorealises DISASTER —
     # flood, rain, a man running for his life — whatever the prompt says, and the same prompt
     # renders the calm courtyard clips in clean 3-D (dadaji-ki-dhimi-chal, 2026-10-22: the
@@ -1069,9 +1097,9 @@ def clip_prompts(shot: dict, site: str = "") -> list:
             + style.split(".")[0].strip() + ".")
     out = []
     for c in sorted(shot.get("clips", []), key=lambda x: x.get("idx", 0)):
-        # per-clip lead swap: an extreme close-up of an object gets PIXAR language
+        # per-clip lead swap: object-only close-ups get PIXAR object language (never hijack human face close-ups)
         _p = (c.get("prompt") or "")
-        if _CLOSEUP_OF.search(_p) and _OBJECT_WORDS.search(_p):
+        if _CLOSEUP_OF.search(_p) and _OBJECT_WORDS.search(_p) and not _HUMAN_FOCUS.search(_p):
             _per_clip_lead = _PIXAR_LEAD + style.split(".")[0].strip() + "."
         elif _DISASTER.search(_p):
             _per_clip_lead = CARTOON_LEAD + style.split(".")[0].strip() + "."
@@ -1082,22 +1110,30 @@ def clip_prompts(shot: dict, site: str = "") -> list:
             # Narration must come OUT of the clip (WAVELENGTH.md §3), so the line is written into
             # the generation prompt — never laid over at assembly.
             # Differentiate third-person voiceover narration (where characters must NOT lip-sync)
-            # from direct character dialogue (where on-camera character speaks with lip-sync).
+            # from direct character dialogue (where the named speaker speaks with lip-sync).
             if _is_narration(says, c):
                 says = ('spoken as warm off-camera background voiceover narration in natural Indian Hindi. '
                         'The on-screen character does NOT speak or lip-sync; their lips remain '
                         'gently closed with a natural, subtle, thoughtful resting facial expression. '
                         'No mouth movement on camera. Spoken narration audio: ' + says)
             else:
-                says = ('the character speaks these exact Hindi words aloud on camera, with clear natural '
-                        'Hindi pronunciation and natural lip-sync — no narrator, no voiceover. They are SOUND the voice carries and '
-                        'must never be written anywhere: ' + says)
+                _spk = _infer_speaker(c, shot)
+                if _spk:
+                    says = (f'ONLY {_spk} speaks these exact Hindi words aloud on camera with clear natural '
+                            f'Hindi pronunciation and accurate lip-sync while all other visible characters keep their lips closed listening silently — '
+                            f'no narrator, no voiceover. Words are SOUND only, never written on screen: ' + says)
+                else:
+                    says = ('the speaking character speaks these exact Hindi words aloud on camera, with clear natural '
+                            'Hindi pronunciation and natural lip-sync — no narrator, no voiceover. They are SOUND the voice carries and '
+                            'must never be written anywhere: ' + says)
         action = _no_text(_p)
         guardrails = []
         if re.search(r'\b(hand|hands|finger|fingers|touch|tap|hold|holding)\b', _p, re.IGNORECASE):
             guardrails.append("anatomically correct hands, exactly 5 fingers per hand, no extra digits, no polydactyly")
-        if re.search(r'\b(tear|tears|crying|weep|weeping)\b', _p, re.IGNORECASE):
-            guardrails.append("subtle natural tear sheen, natural wet eyes, no blue plastic tear drops")
+        if re.search(r'\b(tear|tears|crying|weep|weeping|watery eyes)\b', _p, re.IGNORECASE):
+            action = re.sub(r'\bglistening tears welling cleanly in his eyes\b',
+                            'warm glistening moistness in the lower rim of his eyes', action, flags=re.I)
+            guardrails.append("subtle moist lower-eyelid sheen only, completely dry clean lips and cheeks with zero liquid drops, no drool, no saliva beads, no white tear blobs")
         if re.search(r'\b(tablet|screen|phone|display)\b', _p, re.IGNORECASE):
             guardrails.append("textured retro display screen, soft glowing UI, no blank white glare rectangle")
         if re.search(r'\b(glasses|spectacles|chashma|eyewear|frames?)\b', _p, re.IGNORECASE):
@@ -2621,6 +2657,26 @@ if __name__ == "__main__":
         }
         pr_res = validate_plan(prop_plan)
         assert any("bare-eyes lock" in w for w in pr_res["warn"]), f"expected bare-eyes continuity warning, got {pr_res}"
+        # Regression: direct second-person vocative question to Dadaji must NEVER classify as off-camera narration
+        assert not _is_narration("दादाजी, आप घर की सारी घड़ियाँ क्यों बंद कर रहे हैं?"), \
+            "direct question to Dadaji must stay on-camera dialogue, not narration"
+        assert _is_narration("वह हर शाम पुरानी घड़ी देखकर मुस्कुराते थे।"), \
+            "3rd-person past description should still classify as narration"
+        # Regression: human face hero close-up mentioning 'hand' must NOT trigger Pixar object lead
+        human_cu_shot = {
+            "world": "Warm home. DADAJI (cream kurta). AARAV (olive sweater).",
+            "style": HOUSE_STYLE,
+            "clips": [{
+                "idx": 0, "speaker": "Dadaji",
+                "prompt": "Warm hero close-up of Dadaji looking at Aarav with wet eyes while Aarav's hand rests on his shoulder, Dadaji speaks softly.",
+                "dialogue": "जब तक घड़ी रुकी है ना बेटा, लगता है तुम अभी गए नहीं।",
+            }],
+        }
+        hc_prompts = clip_prompts(human_cu_shot, site="flow")
+        assert not hc_prompts[0].startswith("REQUIRED OUTPUT: PIXAR"), \
+            f"human emotional close-up hijacked into object lead: {hc_prompts[0][:80]}"
+        assert "ONLY Dadaji speaks" in hc_prompts[0] and "lips closed" in hc_prompts[0], \
+            f"expected explicit speaker lock in two-shot: {hc_prompts[0]}"
         morph_plan = {
             "world": "Warm home", "style": "3-D animation",
             "clips": [
