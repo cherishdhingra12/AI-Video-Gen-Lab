@@ -178,7 +178,7 @@ def check_realism(reel):
     if d <= 0:
         return []
     seen, answered = {}, 0
-    for frac in (0.08, 0.18, 0.30, 0.42, 0.54, 0.66, 0.78, 0.90):
+    for frac in (0.08, 0.18, 0.30, 0.42, 0.54, 0.66, 0.78, 0.90, 0.96):
         r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{d * frac:.3f}", "-i", reel.final,
                             "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
                            capture_output=True)
@@ -747,6 +747,16 @@ def check_viral_readiness(reel):
             words = sum(len(str(s.get("text") or "").split()) for s in subs)
             if words > 60:
                 probs.append(f"viral word budget: {words} spoken words exceeds 45-60 word target")
+            cap_p = os.path.join(reel.dir, "caption_place.json")
+            if os.path.exists(cap_p):
+                try:
+                    cp = json.load(open(cap_p, encoding="utf-8"))
+                    cta_s = float((cp.get("cta") or {}).get("start") or 0.0)
+                    last_end = float(subs[-1]["end"])
+                    if cta_s > 0.0 and cta_s < last_end - 0.35:
+                        probs.append(f"cta-over-climax: CTA card starts at {cta_s:.2f}s while closing speech runs until {last_end:.2f}s")
+                except Exception:  # noqa: BLE001
+                    pass
     shot_p = os.path.join(reel.dir, "shotlist.json")
     if os.path.exists(shot_p):
         try:
@@ -2111,6 +2121,7 @@ if __name__ == "__main__":
                       open(os.path.join(d13, "sub_intervals.json"), "w"))
             json.dump({"clips": [{"idx": 0, "dialogue": "Babuji aapka chashma kahan gaya?"}]},
                       open(os.path.join(d13, "shotlist.json"), "w"))
+            json.dump({"cta": {"start": 4.5, "end": 6.2}}, open(os.path.join(d13, "caption_place.json"), "w"))
             _p13 = check_pacing(Reel(d13))
             assert any("slow vocal hook" in x for x in _p13), f"expected slow vocal hook in {_p13}"
             assert any("subtitle overlap" in x for x in _p13), f"expected subtitle overlap in {_p13}"
@@ -2118,6 +2129,7 @@ if __name__ == "__main__":
             assert any("viral pacing bloat" in x for x in _vr13), f"expected bloat alert in {_vr13}"
             assert any("viral word budget" in x for x in _vr13), f"expected word budget alert in {_vr13}"
             assert any("spoken-dialogue-devanagari" in x for x in _vr13), f"expected Devanagari dialogue alert in {_vr13}"
+            assert any("cta-over-climax" in x for x in _vr13), f"expected cta-over-climax alert in {_vr13}"
         finally:
             vision.review_frame = _orig_review
             vision.medium_of = _orig_medium

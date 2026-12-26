@@ -281,6 +281,32 @@ def hand_counts(frames: list) -> list:
     return out
 
 
+def ocr_boxes(frames: list) -> list:
+    """Apple Vision VNRecognizeTextRequest boxes [(x, y, w, h, conf, text)] per frame."""
+    out = []
+    for ln in _visionkit("ocr", frames):
+        _, _, val = ln.partition("\t")
+        if val.strip() in ("", "NONE", "ERR"):
+            out.append([])
+            continue
+        boxes = []
+        for item in val.split(" | "):
+            parts = item.split(":", 2)
+            if len(parts) != 3:
+                continue
+            coords = parts[0].split(",")
+            if len(coords) != 4:
+                continue
+            try:
+                x, y, w, h = (int(v) for v in coords)
+                conf = float(parts[1])
+                boxes.append((x, y, w, h, conf, parts[2].strip()))
+            except ValueError:
+                continue
+        out.append(boxes)
+    return out
+
+
 def _ask_mlx(png: bytes, prompt: str, max_tokens: int = 500) -> str:
     """Run Vision-Language inference locally on Apple Silicon (M3) via mlx-vlm."""
     import io

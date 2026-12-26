@@ -143,19 +143,17 @@ def submit_prompt(prompt: str) -> bool:
         raise RuntimeError(f"Failed to click generate button: {res}")
     return True
 
-def poll_render(initial_posters: set, timeout: float = 180.0) -> str:
+def poll_render(initial_posters: set, timeout: float = 240.0) -> str:
     start = time.time()
     last_pct = ""
-    started = False
-    
-    # Wait up to 15s for generation to be picked up
+
     while time.time() - start < timeout:
         js = '''(function(){
-            const body = document.body.innerText;
-            const pct = body.match(/\\d+%/g);
-            const hasError = /Sorry, this video failed to generate/i.test(body);
+            const body = document.body.innerText || "";
+            const pcts = (body.match(/\\b([1-9]?\\d)%/g) || []).filter(p => p !== "100%");
+            const hasError = /Sorry, this video failed to generate|We noticed some unusual activity/i.test(body);
             return JSON.stringify({
-                pct: pct ? pct[0] : null,
+                pct: pcts.length ? pcts[0] : null,
                 hasError: hasError
             });
         })()'''
@@ -169,22 +167,20 @@ def poll_render(initial_posters: set, timeout: float = 180.0) -> str:
             raise RuntimeError("Flow reported: Sorry, this video failed to generate.")
 
         pct = info.get("pct")
-        if pct:
-            started = True
-            if pct != last_pct:
-                print(f"    progress: {pct}")
-                last_pct = pct
+        if pct and pct != last_pct:
+            print(f"    progress: {pct}")
+            last_pct = pct
 
         current_posters = set(get_posters())
         diff = current_posters - initial_posters
-
-        if started and not pct and len(diff) > 0:
-            new_poster_src = list(diff)[0]
+        if len(diff) > 0:
+            time.sleep(1.5)
+            new_poster_src = sorted(diff)[0]
             print(f"    render completed! New poster: {new_poster_src[:60]}...")
             return new_poster_src
 
         time.sleep(3)
-        
+
     raise TimeoutError(f"Flow render timed out after {timeout}s")
 
 def download_poster(poster_src: str, dest: str, timeout: float = 60.0) -> str:

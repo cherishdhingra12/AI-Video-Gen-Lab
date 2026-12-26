@@ -256,8 +256,10 @@ def _t_shotlist(route, model) -> float:
 def _t_presentation(route, model) -> float:
     """1.0 only if agent 3's output passed its own contract. presentation() already repairs once,
     so a raise here means it could not produce a shippable identity in two attempts."""
+    import tempfile
     _pin(route, model)
-    agents._presentation_selfcheck(agents.presentation(_SCRIPT, _SHOT))
+    with tempfile.TemporaryDirectory() as _tmp:
+        agents._presentation_selfcheck(agents.presentation(_SCRIPT, _SHOT, project_dir=_tmp))
     return 1.0
 
 

@@ -647,6 +647,7 @@ def build_shotlist(script: str, aspect: str = "9:16", clip_seconds: int = 5) -> 
         "realization beat tightly on the DISCOVERER holding the single broken item ALONE (keep the owner "
         "out of frame, OR explicitly write 'completely bare eyes with ZERO glasses/frames on face'). "
         "Never describe spare or extra props sitting on tables or laps.\n"
+        "- Keep consecutive same-room props & forehead marks identical: state explicitly if plates keep food across scenes and never add/remove a bindi, tilak, or accessory between shots; keep indoor doors opening into interior rooms/hallways rather than exterior night sky.\n"
         "- The subject's description must ALSO name what they do NOT have — end it with "
         "the negatives explicitly (e.g. 'no glasses, no hat, no jewellery') unless an "
         "accessory is deliberate and then state it in 'world'. A lock that lists only "
@@ -850,7 +851,7 @@ def _char_lock(shot: dict) -> str:
         return ""
     who = " ".join(clauses)
     return ("THE SAME PEOPLE IN EVERY CLIP — identical face, age, hair, build, clothing and "
-            "colouring from the first clip to the last, and no accessory, garment, jewellery, "
+            "colouring from the first clip to the last, and no accessory, garment, forehead tilak/bindi, jewellery, "
             "make-up or feature added, removed or redesigned along the way. The characters are "
             f"exactly these, verbatim: {who}")
 
@@ -1107,6 +1108,8 @@ def clip_prompts(shot: dict, site: str = "") -> list:
             guardrails.append("character's eyes are completely bare with ZERO glasses or wire rims on their face")
         if re.search(r'\b(tiffin|stick|cane|lathi|notebook|letter)\b', _p, re.IGNORECASE):
             guardrails.append("single focal prop only, no duplicated object in background")
+        if re.search(r'\b(kurta|shirt|sari|saree|kurti|t-?shirt)\b', _p + " " + world, re.IGNORECASE):
+            guardrails.append("plain unprinted fabric with zero character name tags or lettering on clothes")
         if guardrails:
             action = f"{action} ({', '.join(guardrails)}.)"
         if veo:
@@ -1315,7 +1318,8 @@ _PRESENTATION_SCHEMA = """{
 }"""
 
 
-def presentation(script: str, shot: dict, prior: list = None, brief: str = "") -> dict:
+def presentation(script: str, shot: dict, prior: list = None, brief: str = "",
+                 project_dir: str = None) -> dict:
     """Agent 3: the art director. From the script + shot list it emits the reel's identity and the
     three caption cards (hook, moral, cta) plus what window each card landed in.
 
@@ -1447,7 +1451,12 @@ def presentation(script: str, shot: dict, prior: list = None, brief: str = "") -
     import io
     import os as _os
     import caption
-    _project_dir = ((shot.get("slug") or "").strip() and os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "projects", (shot.get("slug") or "").strip())) or _os.getcwd()
+    _project_dir = (
+        project_dir
+        or ((shot.get("slug") or "").strip() and os.path.join(_DIR, "projects", (shot.get("slug") or "").strip()))
+        or shot.get("_project_dir")
+        or _os.getcwd()
+    )
     place = {}
     for kind in ("hook", "moral", "cta"):
         lines = (_orig_caps.get(kind) or _clean_caps.get(kind) or _near_lines.get(kind) or [])
@@ -1465,6 +1474,7 @@ def presentation(script: str, shot: dict, prior: list = None, brief: str = "") -
         p = _os.path.join(_project_dir, f"caption_{k}.png")
         if _os.path.exists(p):
             obj["_caption_cards"].append(p)
+    obj["_project_dir"] = _project_dir
     obj["_caption_place_template"] = place
     if isinstance(obj.get("identity"), dict):
         obj["identity"].setdefault("speed", 1.06)
@@ -2322,75 +2332,77 @@ if __name__ == "__main__":
                 return json.dumps({"problems": ["grammar fix"], "captions": _FIXED}), "stub"
             return json.dumps(_ident()), "stub"                  # the art director's call
         globals()["chat"] = _stub_pres
-        try:
-            assert presentation("script", _shot)["captions"]["hook"]["lines"] == \
-                ["Kya aap unka ek minute denge?"], \
-                "presentation must ADOPT the corrected cards, not merely receive them"
-            def _boom(msgs, **kw):
-                if "CAPTION CARDS" in msgs[-1]["content"]:
-                    raise RuntimeError("all LLM gateways failed")
-                return json.dumps(_ident()), "stub"
-            globals()["chat"] = _boom
-            assert presentation("script", _shot)["captions"]["hook"]["lines"] == \
-                _ident()["captions"]["hook"]["lines"], \
-                "a judge that cannot run must leave the cards as written — fail OPEN"
-        finally:
-            globals()["chat"] = _orig_chat2
-        print("OK: presentation adopts a caption repair, and fails open when the judge is down")
+        with tempfile.TemporaryDirectory() as _pres_dir:
+            try:
+                assert presentation("script", _shot, project_dir=_pres_dir)["captions"]["hook"]["lines"] == \
+                    ["Kya aap unka ek minute denge?"], \
+                    "presentation must ADOPT the corrected cards, not merely receive them"
+                def _boom(msgs, **kw):
+                    if "CAPTION CARDS" in msgs[-1]["content"]:
+                        raise RuntimeError("all LLM gateways failed")
+                    return json.dumps(_ident()), "stub"
+                globals()["chat"] = _boom
+                assert presentation("script", _shot, project_dir=_pres_dir)["captions"]["hook"]["lines"] == \
+                    _ident()["captions"]["hook"]["lines"], \
+                    "a judge that cannot run must leave the cards as written — fail OPEN"
+            finally:
+                globals()["chat"] = _orig_chat2
+            print("OK: presentation adopts a caption repair, and fails open when the judge is down")
 
-        # The OWNER'S BRIEF reaches agent 3. Without it the art director writes a hook over the
-        # top of one the owner already wrote — a brief that opens "Hook text: …" and "Moral: …"
-        # had both cards replaced by invented questions, which is the one creative call in the
-        # pipeline a human had already made.
-        _seen = {}
-        def _stub_brief(msgs, **kw):
-            if "CAPTION CARDS" not in msgs[-1]["content"]:
-                _seen["user"] = msgs[-1]["content"]
-            return json.dumps(_ident()), "stub"
-        globals()["chat"] = _stub_brief
-        try:
-            presentation("script", _shot, brief="Hook text: दादाजी रोज़ सुबह 5 बजे भेजते हैं")
-            assert "दादाजी रोज़ सुबह 5 बजे भेजते हैं" in _seen.get("user", ""), \
-                "the owner's own words must reach the art director, not just the script"
-            _seen.clear()
-            presentation("script", _shot)
-            assert "OWNER'S BRIEF" not in _seen.get("user", ""), \
-                "a caller that passes no brief must not be told about one"
-        finally:
-            globals()["chat"] = _orig_chat2
-        print("OK: the owner's brief reaches the art director, and its words are the cards' words")
-
-        # A card the contract REJECTS is rewritten, not thrown away. One over-long line used to
-        # take the whole art direction with it — identity AND every card — and the reel was then
-        # queued with no art direction at all.
-        _long = json.loads(json.dumps(_ident()))
-        _long["captions"]["hook"]["lines"] = ["Dadaji roz subah 5 baje Good Morning message bhejte rehte hain..."]
-        _n, _sent = {"n": 0}, []
-        def _stub_retry(msgs, **kw):
-            if "CAPTION CARDS" in msgs[-1]["content"]:
+            # The OWNER'S BRIEF reaches agent 3. Without it the art director writes a hook over the
+            # top of one the owner already wrote — a brief that opens "Hook text: …" and "Moral: …"
+            # had both cards replaced by invented questions, which is the one creative call in the
+            # pipeline a human had already made.
+            _seen = {}
+            def _stub_brief(msgs, **kw):
+                if "CAPTION CARDS" not in msgs[-1]["content"]:
+                    _seen["user"] = msgs[-1]["content"]
                 return json.dumps(_ident()), "stub"
-            _sent.append(msgs[-1]["content"])
-            _n["n"] += 1
-            return json.dumps(_long if _n["n"] == 1 else _ident()), "stub"
-        globals()["chat"] = _stub_retry
-        try:
-            got = presentation("script", _shot)
-            assert _n["n"] == 2, f"a rejected card must be rewritten, not fatal: {_n['n']} calls"
-            assert got["captions"]["hook"]["lines"] == _ident()["captions"]["hook"]["lines"], \
-                "the SECOND answer must be the one adopted"
-            assert "REJECTED" in _sent[-1], "the rewrite must be told what was wrong"
-            def _always_long(msgs, **kw):
+            globals()["chat"] = _stub_brief
+            try:
+                presentation("script", _shot, brief="Hook text: दादाजी रोज़ सुबह 5 बजे भेजते हैं",
+                             project_dir=_pres_dir)
+                assert "दादाजी रोज़ सुबह 5 बजे भेजते हैं" in _seen.get("user", ""), \
+                    "the owner's own words must reach the art director, not just the script"
+                _seen.clear()
+                presentation("script", _shot, project_dir=_pres_dir)
+                assert "OWNER'S BRIEF" not in _seen.get("user", ""), \
+                    "a caller that passes no brief must not be told about one"
+            finally:
+                globals()["chat"] = _orig_chat2
+            print("OK: the owner's brief reaches the art director, and its words are the cards' words")
+
+            # A card the contract REJECTS is rewritten, not thrown away. One over-long line used to
+            # take the whole art direction with it — identity AND every card — and the reel was then
+            # queued with no art direction at all.
+            _long = json.loads(json.dumps(_ident()))
+            _long["captions"]["hook"]["lines"] = ["Dadaji roz subah 5 baje Good Morning message bhejte rehte hain..."]
+            _n, _sent = {"n": 0}, []
+            def _stub_retry(msgs, **kw):
                 if "CAPTION CARDS" in msgs[-1]["content"]:
                     return json.dumps(_ident()), "stub"
-                return json.dumps(_long), "stub"
-            globals()["chat"] = _always_long
+                _sent.append(msgs[-1]["content"])
+                _n["n"] += 1
+                return json.dumps(_long if _n["n"] == 1 else _ident()), "stub"
+            globals()["chat"] = _stub_retry
             try:
-                presentation("script", _shot)
-                raise AssertionError("a card that never fits must stop, not be written anyway")
-            except RuntimeError as e:
-                assert "art direction failed" in str(e), f"say what happened, got: {e}"
-        finally:
-            globals()["chat"] = _orig_chat2
+                got = presentation("script", _shot, project_dir=_pres_dir)
+                assert _n["n"] == 2, f"a rejected card must be rewritten, not fatal: {_n['n']} calls"
+                assert got["captions"]["hook"]["lines"] == _ident()["captions"]["hook"]["lines"], \
+                    "the SECOND answer must be the one adopted"
+                assert "REJECTED" in _sent[-1], "the rewrite must be told what was wrong"
+                def _always_long(msgs, **kw):
+                    if "CAPTION CARDS" in msgs[-1]["content"]:
+                        return json.dumps(_ident()), "stub"
+                    return json.dumps(_long), "stub"
+                globals()["chat"] = _always_long
+                try:
+                    presentation("script", _shot, project_dir=_pres_dir)
+                    raise AssertionError("a card that never fits must stop, not be written anyway")
+                except RuntimeError as e:
+                    assert "art direction failed" in str(e), f"say what happened, got: {e}"
+            finally:
+                globals()["chat"] = _orig_chat2
         print("OK: a card the contract rejects is rewritten with the reason fed back, "
               "and the attempts are bounded")
 

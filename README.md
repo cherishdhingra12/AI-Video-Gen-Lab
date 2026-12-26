@@ -71,16 +71,15 @@ A HELD reel stays visible until you fix and re-gate it: the verdict lives in the
 ## Modules (each has a runnable self-check: `python3 <file>`)
 - `automation/state.py`   — SQLite brain: jobs (resumable), credits, lessons (anti-ban)
 - `automation/browser.py` — Playwright persistent context, stealth, human mouse/typing
-- `automation/vision.py`  — screenshot → vision model (gemini-2.5-flash) → state/captcha/credits
+- `automation/vision.py`  — screenshot → vision model (`VISION_MODEL`, default `gemini-3.8-flash`, plus local Apple Vision / MLX-VLM) → state/captcha/credits
 - `automation/learn.py`   — consult lessons, escalating cooldown, route around walls
 - `automation/runner.py`  — the loop (`--selfcheck` runs it offline with a fake site)
 - `automation/sites/*.py` — one tiny adapter per site (submit/poll/download)
-- `stitch.py`             — ffmpeg xfade join (carries each clip's ORIGINAL audio) + last-frame extract
 - `agents.py`             — script + per-clip prompts with the world anchor + art direction
 - `automation/caption.py`  — finds the empty band over the frames, renders the Hindi/Hinglish card
 - `automation/assemble.py` — clips → finished reel: dissolves, de-logo, placed cards, score, verify
 - `automation/music.py`    — measures the shelf, fits a bed to the reel's mood, searches + archives
-- `stitch.py`             — plain xfade join, kept as the standalone 9:16 normalize utility (`assemble.py` supersedes it as the reel builder)
+- `stitch.py`             — plain xfade join + last-frame extract, kept as the standalone 9:16 normalize utility (`assemble.py` supersedes it as the reel builder)
 - `brain.py`              — the front door: self-report, `reels`, `review`, the learning loops
 - `./check.sh`            — runs every offline self-check in one shot (CI-ready gate)
 

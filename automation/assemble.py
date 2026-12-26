@@ -355,7 +355,7 @@ def _transcribe(p) -> list:
     return segs
 
 
-def compress_gaps(clips, keep_windows=None, src_fps=None):
+def compress_gaps(clips, keep_windows=None, src_fps=None, trims=None):
     """Rebuild each clip from its keep-window — the head, the tail and any long hole in ONE pass —
     and return (shortened clips, total cut seconds, [(head offset, new length)], wordless clips).
 
@@ -367,8 +367,15 @@ def compress_gaps(clips, keep_windows=None, src_fps=None):
     if not TRIM:
         return list(clips), 0.0, [(0.0, _dur(c)) for c in clips], []
     out, cut, info, wordless = [], 0.0, [], []
-    for c in clips:
-        wins = keep_windows(c) if keep_windows else _keep_windows(c)
+    for i_c, c in enumerate(clips):
+        c_base = os.path.basename(c)
+        m_idx = re.search(r"clip_(\d+)", c_base)
+        clip_idx = int(m_idx.group(1)) if m_idx else i_c
+        t_spec = (trims or {}).get(c_base) or (trims or {}).get(f"clip_{clip_idx:03d}.mp4") or (trims or {}).get(str(clip_idx))
+        if isinstance(t_spec, dict) and isinstance(t_spec.get("trim"), (list, tuple)) and len(t_spec["trim"]) == 2:
+            wins = [(float(t_spec["trim"][0]), float(t_spec["trim"][1]))]
+        else:
+            wins = keep_windows(c) if keep_windows else _keep_windows(c)
         d = _dur(c)
         if not wins:
             has_v = _has_voice(c)
@@ -968,7 +975,9 @@ def _crop_filter(spec) -> str:
         return spec
     if not isinstance(spec, dict):
         return ""
-    if "crop" in spec:
+    if spec.get("delogo"):
+        return str(spec["delogo"])
+    if spec.get("crop"):
         scale = spec.get("scale", "720:1280")
         return f"crop={spec['crop']},scale={scale}"
     if "punch_in" in spec:
@@ -1161,7 +1170,8 @@ def build(project_dir, clips_dir=None, absorb=True):
     # ---- one pass turns each generated clip into what it should have been: the ends trimmed and
     #      the dead air between spoken lines compressed. `clips` becomes the shortened files and
     #      every downstream window is in this new timeline, so nothing has to carry a trim offset.
-    clips, cut, winfo, wordless = compress_gaps(clips, src_fps=src_fps)
+    crops = _load_crops(project_dir)
+    clips, cut, winfo, wordless = compress_gaps(clips, src_fps=src_fps, trims=crops)
     durs = [_dur(c) for c in clips]
     eff = list(durs)
     if cut:
@@ -1202,7 +1212,15 @@ def build(project_dir, clips_dir=None, absorb=True):
     # then ran xf short PER JOIN while the acrossfade audio chain did not, so a 6-clip reel ended
     # ~2s of picture before its sound, and every card window was timed against a reel that did
     # not exist. Verified against ffprobe: 3 clips of 5s, xf 0.4 -> 14.2s on both streams.
-    crops = _load_crops(project_dir)
+    # Self-healing zero-credit OCR pass: detect stray baked Veo lettering on non-phone clips and delogo it.
+    _ocr_heal = os.environ.get("AUTO_OCR_HEAL", "1") != "0" and os.environ.get("STYLE_CHECK", "1") != "0"
+    _shot_prompts = {}
+    try:
+        _sp_data = json.load(open(os.path.join(project_dir, "shotlist.json"), encoding="utf-8"))
+        _shot_prompts = {int(c.get("idx", idx)): (c.get("prompt") or "")
+                         for idx, c in enumerate(_sp_data.get("clips") or [])}
+    except Exception:
+        pass
     fb_clips = _flashback_indices(project_dir)
     base_grade = _reel_grade(project_dir)
     seg = [eff[0]] + [eff[i] - xf for i in range(1, n)]
@@ -1216,6 +1234,37 @@ def build(project_dir, clips_dir=None, absorb=True):
         crop_spec = (crops.get(c_base) or crops.get(c_base.removesuffix(".gap.mp4"))
                      or crops.get(f"clip_{clip_idx:03d}.mp4") or crops.get(str(clip_idx)) or crops.get(str(i)))
         cf = _crop_filter(crop_spec) if (crop_spec and i not in ins_map) else ""
+        if not cf and _ocr_heal and i not in ins_map:
+            _cp = _shot_prompts.get(clip_idx, "")
+            if not re.search(r"\b(?:phone|smartphone|mobile|tablet|screen)\b", _cp, re.I):
+                try:
+                    _vmod = _vision()
+                    _fr_bytes = []
+                    for _frac in (0.40, 0.70, 0.88):
+                        _r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{eff[i] * _frac:.3f}",
+                                             "-i", clips[i], "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
+                                            capture_output=True)
+                        if _r.stdout:
+                            _fr_bytes.append(_r.stdout)
+                    _hits = []
+                    for _bxs in _vmod.ocr_boxes(_fr_bytes):
+                        for _x, _y, _bw, _bh, _conf, _txt in _bxs:
+                            if (_x >= 600 and _y >= 1180) or _conf < 0.85 or _bw < 24 or _bh < 12:
+                                continue
+                            if _bw <= 260 and _bh <= 80 and re.search(r"[A-Za-zऀ-ॿ]{2,}", _txt):
+                                _hits.append((_x, _y, _bw, _bh, _txt))
+                    if _hits:
+                        import io as _io
+                        _iw, _ih = Image.open(_io.BytesIO(_fr_bytes[0])).size
+                        _x0 = max(2, min(h[0] for h in _hits) - 6)
+                        _y0 = max(2, min(h[1] for h in _hits) - 6)
+                        _x1 = min(_iw - 2, max(h[0] + h[2] for h in _hits) + 6)
+                        _y1 = min(_ih - 2, max(h[1] + h[3] for h in _hits) + 6)
+                        if 0 < (_x1 - _x0) <= 280 and 0 < (_y1 - _y0) <= 95:
+                            cf = f"delogo=x={_x0}:y={_y0}:w={_x1 - _x0}:h={_y1 - _y0}"
+                            print(f"  clip {i} ({c_base}): autonomous OCR healed baked text '{_hits[0][4]}' -> {cf}")
+                except Exception:
+                    pass
         if cf:
             vf = f"{cf},{FIT},format=yuv420p,fps={src_fps},setsar=1"
             reason = (crop_spec.get("reason") if isinstance(crop_spec, dict) else "boundary anomaly heal")
@@ -1251,6 +1300,28 @@ def build(project_dir, clips_dir=None, absorb=True):
         L += seg[i]
     total = L
 
+    # Measure last spoken word in the closing clip so hero speech isn't cut off or buried under a CTA URL.
+    last_spoken_end = 0.0
+    if clips and _has_voice(clips[-1]):
+        try:
+            _lsegs = _transcribe(clips[-1]) or []
+            _lwords = [w for s in _lsegs for w in (s.get("words") or [])]
+            if _lwords:
+                last_spoken_end = starts[-1] + max(float(w["end"]) for w in _lwords)
+            elif _lsegs:
+                last_spoken_end = starts[-1] + max(float(s.get("end") or 0.0) for s in _lsegs)
+        except Exception:  # noqa: BLE001
+            pass
+    hold_pad = 0.0
+    if n >= 2 and "windows" not in _spec(project_dir)[0] and last_spoken_end >= total - 1.8:
+        hold_pad = round(min(2.6, max(1.9, (last_spoken_end + 2.55) - total)), 3)
+        if hold_pad > 0.15:
+            new_total = total + hold_pad
+            fc.append(f"[{vprev}]tpad=stop_mode=clone:stop_duration={hold_pad:.3f},trim=duration={new_total:.3f},setpts=PTS-STARTPTS[vhold]")
+            fc.append(f"[{aprev}]apad=pad_dur={hold_pad:.3f},atrim=duration={new_total:.3f},asetpts=PTS-STARTPTS[ahold]")
+            vprev, aprev, total = "vhold", "ahold", new_total
+            print(f"  outro: +{hold_pad:.2f}s held pause so closing speech breathes before CTA")
+
     # ---- cards: hook over the opener, a moral, and the CTA last ----
     # Each is PLACED against the source clip it sits over, in that clip's own local time.
     # Fixed offsets off the end of the reel collapse on a short closer (a 5s last clip left the
@@ -1264,12 +1335,15 @@ def build(project_dir, clips_dir=None, absorb=True):
     elif n >= 2:
         windows.append(("hook", 0, 0.05, min(starts[1] - 0.12, 4.5), None))
         cta_len = min(3.4, max(1.6, total * 0.22))
-        c0, c1 = total - 0.35 - cta_len, total - 0.35
+        c1 = total - 0.35
+        c0 = max(last_spoken_end + 0.15, c1 - cta_len) if hold_pad > 0.15 else (c1 - cta_len)
+        if c1 - c0 < 1.5:
+            c0 = max(0.5, c1 - 1.5)
         mi, m0 = n - 1, max(starts[-1] + 0.55, 0.5)
         m1 = min(m0 + 6.4, c0 - 0.6)
-        if m1 - m0 < 1.8 and n >= 3:
+        if (hold_pad > 0.15 or m1 - m0 < 1.8) and n >= 3:
             mi, m0 = n - 2, starts[-2] + 0.55
-            m1 = min(m0 + 6.4, starts[-1] + 0.4)
+            m1 = min(m0 + 4.2, starts[-1] - 0.12)
         windows.append(("moral", mi, m0, m1, None))
         windows.append(("cta", n - 1, c0, c1, None))
 

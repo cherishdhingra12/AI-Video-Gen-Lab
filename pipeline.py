@@ -181,7 +181,7 @@ def main(st=None):
     except Exception:  # noqa: BLE001 — a first reel has nothing to compare against
         prior = []
     try:
-        pres = agents.presentation(script, shot, prior=prior, brief=idea)
+        pres = agents.presentation(script, shot, prior=prior, brief=idea, project_dir=pdir)
         pres["identity"]["reel"] = slug
         if "speed" not in pres["identity"] or float(pres["identity"].get("speed") or 1.0) == 1.0:
             pres["identity"]["speed"] = 1.06
