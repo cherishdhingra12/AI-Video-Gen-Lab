@@ -567,14 +567,14 @@ def _wardrobe_hair_drift(frames, boxes=None, skip_pos=None):
 
 
 def _zoomed_portrait(png, box):
-    """Crop head+upper-torso around a detected face for high-resolution side-by-side VL comparison."""
+    """Crop head+upper-torso tightly around ONE detected face so neighbor cast stays out of crop."""
     import io
     from PIL import Image
     img = Image.open(io.BytesIO(png)).convert("RGB")
     if box:
         fx, fy, fw, fh = box
         cx, cy = fx + fw / 2, fy + fh * 0.72
-        w_crop = max(fw * 2.5, img.width * 0.38)
+        w_crop = max(fw * 1.9, 140)
         h_crop = w_crop * 1.25
         x0 = max(0, int(cx - w_crop / 2))
         y0 = max(0, int(cy - h_crop * 0.42))
@@ -818,29 +818,6 @@ def check_character_consistency(reel):
         # its LOOK answer is still used, its person answer is not.
         pairs_drift = []
 
-    # Deterministic wardrobe + baldness drift guard + zoomed portrait continuity check
-    # (catches shirt/vest/dhoti swaps & balding/beard drift that coarse 5-panel VLM collages miss).
-    wh_drift = _wardrobe_hair_drift(frames, skip_pos=jump_pos)
-    if wh_drift and 0 not in jump_pos:
-        bad = [i for i in (_idx_of(paths[p]) for p, _ in wh_drift if p < len(paths)) if i is not None]
-        detail = "; ".join(f"clip {_idx_of(paths[p]) if p < len(paths) else p}: {msg}"
-                           for p, msg in wh_drift)
-        return [Reject(
-            f"the recurring character's outfit or hair changes between scenes ({detail})",
-            clips=bad,
-            reason=f"wardrobe/hair drifted from Clip 0 ({detail}): hold the exact same outfit "
-                   "colors, hairline, and character geometry locked in Clip 0")] + notes()
-    cont_drift = _continuity_drift(frames, skip_pos=jump_pos) if 0 not in jump_pos else []
-    if cont_drift:
-        bad = [i for i in (_idx_of(paths[p]) for p, _ in cont_drift if p < len(paths)) if i is not None]
-        detail = "; ".join(f"clip {_idx_of(paths[p]) if p < len(paths) else p}: {msg}"
-                           for p, msg in cont_drift)
-        return [Reject(
-            f"the recurring character's outfit, hair, or facial hair drifts between scenes ({detail})",
-            clips=bad,
-            reason=f"character continuity drifted vs Clip 0 ({detail}): keep exact same hair, "
-                   "facial hair, face, and outfit anchored to Clip 0")] + notes()
-
     def notes():
         """What a declared jump owes a human. Never empty when there is a jump: a comparison that
         was deliberately skipped has to SAY so, or silence reads as a pass and the reveal ships
@@ -859,6 +836,25 @@ def check_character_consistency(reel):
                 "that character to look younger there. Confirm by eye that the younger character "
                 "still reads as the same person, and that the return to the present is clear"))
         return out
+
+    # Deterministic wardrobe + baldness drift guard (zero VLM false-positive risk);
+    # zoomed portrait continuity augments pairwise `pairs_drift` for two-voice corroboration.
+    wh_drift = _wardrobe_hair_drift(frames, skip_pos=jump_pos)
+    if wh_drift and 0 not in jump_pos:
+        bad = [i for i in (_idx_of(paths[p]) for p, _ in wh_drift if p < len(paths)) if i is not None]
+        detail = "; ".join(f"clip {_idx_of(paths[p]) if p < len(paths) else p}: {msg}"
+                           for p, msg in wh_drift)
+        return [Reject(
+            f"the recurring character's outfit or hair changes between scenes ({detail})",
+            clips=bad,
+            reason=f"wardrobe/hair drifted from Clip 0 ({detail}): hold the exact same outfit "
+                   "colors, hairline, and character geometry locked in Clip 0")] + notes()
+    cont_drift = _continuity_drift(frames, skip_pos=jump_pos) if 0 not in jump_pos else []
+    for p, det in cont_drift:
+        if p not in pairs_drift:
+            pairs_drift.append(p)
+        if scan is not None and not scan.get("person_detail"):
+            scan["person_detail"] = det
 
     scan_ok = scan is not None
     if res is None or not scan_ok:

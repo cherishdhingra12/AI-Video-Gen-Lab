@@ -722,14 +722,11 @@ def compare_style(png_pair: bytes):
 
 
 _CONTINUITY_PROMPT = (
-    "These are two zoomed upper-body portraits (left vs right) from consecutive scenes of an animated film "
-    "that MUST show the SAME character in the SAME outfit and hairstyle. Minor camera-angle, head-tilt, "
-    "expression, or warm/cool lighting differences on the SAME hair and SAME shirt are completely fine "
-    "(answer consistent:true). Answer consistent:false ONLY for a clear continuity break: "
-    "(1) Clearly DIFFERENT hairstyle or baldness (e.g. full hair vs bare shiny bald crown, or dark vs pure white hair), "
-    "(2) Clearly DIFFERENT facial hair (clean-shaven vs mustache vs thick full beard), "
-    "(3) Clearly DIFFERENT outfit (e.g. plain shirt vs sweater vest/cardigan/kurta/white undershirt added). "
-    'Reply ONLY JSON: {"consistent": true|false, "detail": "specific break or empty"}'
+    "These are two zoomed upper-body character portraits (left vs right) from consecutive scenes of an animated film. "
+    "Minor head tilt, expression, camera angle, or warm/cool lighting changes are fine (answer consistent:true). "
+    "Answer consistent:false ONLY if the person clearly switched hairstyle/baldness, grew or shaved facial hair, "
+    "or changed into a completely different outfit. Describe ONLY what you actually see in these two images. "
+    'Reply ONLY JSON: {"consistent": true|false, "detail": "observed difference or empty"}'
 )
 
 
@@ -742,8 +739,11 @@ def compare_continuity(png_pair: bytes):
     if not isinstance(d.get("consistent"), bool):
         return None
     det = str(d.get("detail") or "").strip()
-    if det.lower() in _NON_DEFECT or det.lower() in _ECHO or "specific difference seen" in det.lower():
-        det = ""
+    low = det.lower()
+    if (low in _NON_DEFECT or low in _ECHO
+            or "observed difference" in low or "specific difference" in low
+            or "(1)" in low or "(2)" in low or "(3)" in low):
+        return None if not d["consistent"] else {"consistent": True, "detail": ""}
     return {"consistent": d["consistent"], "detail": det[:180]}
 
 
@@ -955,6 +955,8 @@ if __name__ == "__main__":
         assert find_control(b"x", [{"i": 0, "text": "a", "x": 1, "y": 1, "w": 5, "h": 5}], "absent") is None
         _ask = lambda png, p, max_tokens=600: '{"consistent": true, "detail": "specific difference seen or empty"}'  # noqa: E731
         assert compare_continuity(b"x") == {"consistent": True, "detail": ""}
+        _ask = lambda png, p, max_tokens=600: '{"consistent": false, "detail": "observed difference or empty"}'  # noqa: E731
+        assert compare_continuity(b"x") is None
         _ask = lambda png, p, max_tokens=600: '{"consistent": false, "detail": "balding vs full hair"}'  # noqa: E731
         assert compare_continuity(b"x") == {"consistent": False, "detail": "balding vs full hair"}
         _ask = lambda png, p, max_tokens=600: "not json"  # noqa: E731
