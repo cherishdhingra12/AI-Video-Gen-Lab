@@ -59,13 +59,20 @@ def ensure_in_project():
     return res
 
 def dismiss_modals():
+    """Close open CDK overlay dialogs without touching Clear-prompt or attached Ingredient chips."""
     js = '''(function(){
-        const closeBtns = Array.from(document.querySelectorAll("button")).filter(b => 
-            (b.innerText||"").trim().toLowerCase() === "close" || 
-            (b.getAttribute("aria-label")||"").toLowerCase().includes("close")
-        );
-        closeBtns.forEach(b => b.click());
-        return closeBtns.length;
+        let closed = 0;
+        const ov = document.querySelector(".cdk-overlay-container");
+        if (ov) {
+            const closeBtns = Array.from(ov.querySelectorAll("button")).filter(b =>
+                (b.innerText||"").trim().toLowerCase() === "close" ||
+                (b.getAttribute("aria-label")||"").toLowerCase().includes("close")
+            );
+            closeBtns.forEach(b => { b.click(); closed++; });
+            const bd = ov.querySelector(".cdk-overlay-backdrop");
+            if (bd) { bd.click(); closed++; }
+        }
+        return closed;
     })()'''
     return exec_js(js)
 
@@ -362,6 +369,12 @@ def submit_prompt(prompt: str, anchor_path: str = None, keep_ingredients: bool =
             print(f"    attached visual reference ingredient: {os.path.basename(anchor_path)}")
         else:
             print(f"    warning: visual reference upload failed for {os.path.basename(anchor_path)}, submitting text-only")
+    if keep_ingredients:
+        has_chip = exec_js('''(function(){
+            return document.querySelectorAll('button[aria-label="Image ingredient"] img, button[aria-label="Ingredient"] img').length;
+        })()''')
+        if str(has_chip).strip() in ("", "0", "null", "None"):
+            raise RuntimeError("Aborting submit before credit spend: attached Start Frame / Ingredient disappeared before prompt typing")
     js_type = f'''(function(){{
         const pm = document.querySelector("div.ProseMirror");
         if (!pm) return "no ProseMirror";
@@ -1000,7 +1013,23 @@ def _selfcheck():
             finally:
                 globals().update(orig_funcs)
 
-        # Edge case 6: attach_start_frame fails cleanly when picker overlay missing or asset absent
+        # Edge case 6: dismiss_modals ONLY closes .cdk-overlay-container modals, never Clear prompt
+        # & submit_prompt(..., keep_ingredients=True) aborts at 0 credits if Start chip vanished
+        calls.clear()
+        def _fake_dismiss(js, match_url=None):
+            calls.append(js)
+            return "0"
+        globals()["exec_js"] = _fake_dismiss
+        dismiss_modals()
+        assert ".cdk-overlay-container" in calls[-1] and "Clear prompt" not in calls[-1]
+        globals()["exec_js"] = lambda js, match_url=None: "0" if "Image ingredient" in js else "ok"
+        try:
+            submit_prompt("hello", keep_ingredients=True)
+            raise AssertionError("submit_prompt must abort when keep_ingredients=True but chip is missing")
+        except RuntimeError as e:
+            assert "disappeared before prompt" in str(e), e
+
+        # Edge case 7: attach_start_frame fails cleanly when picker overlay missing or asset absent
         globals()["exec_js"] = lambda js, match_url=None: "no_start_slot"
         assert attach_start_frame(asset_src="https://flow.google.com/asb/missing") is False
         globals()["exec_js"] = lambda js, match_url=None: "opened" if "empty-chip" in js else ("miss:0" if "asset-item" in js else "")
