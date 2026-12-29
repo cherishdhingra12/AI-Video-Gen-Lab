@@ -612,6 +612,8 @@ def _continuity_drift(frames, skip_pos=None):
         if p == anchor_pos or p in skip or p >= len(boxes) or not boxes[p]:
             continue
         bN = max(boxes[p], key=lambda bb: bb[2] * bb[3])
+        if min(bN[2], bN[3]) < 56:
+            continue
         zN = _zoomed_portrait(frames[p], bN)
         matched = False
         first_detail = ""

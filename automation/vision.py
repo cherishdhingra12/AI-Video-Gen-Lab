@@ -722,13 +722,14 @@ def compare_style(png_pair: bytes):
 
 
 _CONTINUITY_PROMPT = (
-    "These are two zoomed upper-body character portraits (left vs right) from consecutive scenes "
-    "that MUST depict the SAME character in the SAME outfit and hairstyle. Check carefully for "
-    "Continuity Errors between left and right: "
-    "(1) Did their hair change (e.g. thick hair vs receding hairline/balding, different part or hair color)? "
-    "(2) Did their facial hair change (clean-shaven vs mustache vs full beard/stubble)? "
-    "(3) Did their outfit change (e.g. plain olive shirt vs sweater vest/cardigan/kurta/white collar added)? "
-    'Reply ONLY JSON: {"consistent": true|false, "detail": "specific difference seen or empty"}'
+    "These are two zoomed upper-body portraits (left vs right) from consecutive scenes of an animated film "
+    "that MUST show the SAME character in the SAME outfit and hairstyle. Minor camera-angle, head-tilt, "
+    "expression, or warm/cool lighting differences on the SAME hair and SAME shirt are completely fine "
+    "(answer consistent:true). Answer consistent:false ONLY for a clear continuity break: "
+    "(1) Clearly DIFFERENT hairstyle or baldness (e.g. full hair vs bare shiny bald crown, or dark vs pure white hair), "
+    "(2) Clearly DIFFERENT facial hair (clean-shaven vs mustache vs thick full beard), "
+    "(3) Clearly DIFFERENT outfit (e.g. plain shirt vs sweater vest/cardigan/kurta/white undershirt added). "
+    'Reply ONLY JSON: {"consistent": true|false, "detail": "specific break or empty"}'
 )
 
 

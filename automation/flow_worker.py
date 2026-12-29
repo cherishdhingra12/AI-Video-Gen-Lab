@@ -81,6 +81,7 @@ def _trusted_submit(match_url: str = None) -> bool:
                     set active tab index of w to ti
                     set index of w to 1
                     activate
+                    delay 0.3
                     return "focused"
                 end if
                 set ti to ti + 1
@@ -91,7 +92,13 @@ def _trusted_submit(match_url: str = None) -> bool:
     res = subprocess.run(["osascript", "-"], input=focus_script, capture_output=True, text=True)
     if "focused" not in (res.stdout or ""):
         return False
-    exec_js('document.querySelector("div.ProseMirror")?.focus()', match_url=match_url)
+    exec_js('''(function(){
+        const pm = document.querySelector("div.ProseMirror");
+        if (!pm) return;
+        pm.focus();
+        const s = window.getSelection();
+        if (s) { s.selectAllChildren(pm); s.collapseToEnd(); }
+    })()''', match_url=match_url)
     time.sleep(0.25)
     key_res = subprocess.run(
         ["osascript", "-e", 'tell application "System Events" to key code 36'],
@@ -217,39 +224,49 @@ def _pick_modal_asset(tab_label: str = None, asset_src: str = None, label: str =
                 .find(b => (b.innerText || "").includes({json.dumps(tab_label)}));
             if (tab) tab.click();
         }})()''')
+        time.sleep(0.5)
+    want_key = (asset_src or "").split("=", 1)[0]
+    picked = "miss:0"
+    for _ in range(8):
+        picked = exec_js(f'''(function(){{
+            const ov = document.querySelector(".cdk-overlay-container");
+            if (!ov) return "no_ov";
+            const items = Array.from(ov.querySelectorAll("button.asset-item"));
+            if (!items.length) return "loading";
+            const wantKey = {json.dumps(want_key)};
+            const wantLbl = {json.dumps(label or "")}.toLowerCase();
+            let hit = null;
+            if (wantKey) {{
+                hit = items.find(b => Array.from(b.querySelectorAll("img")).some(i => i.src && i.src.includes(wantKey.slice(0, 48))));
+            }}
+            if (!hit && wantLbl) {{
+                hit = items.find(b => (b.innerText || "").toLowerCase().includes(wantLbl));
+            }}
+            if (!hit && !wantKey && !wantLbl) hit = items[0];
+            if (!hit) return "miss:" + items.length;
+            hit.click();
+            return "selected";
+        }})()''')
+        if "selected" in picked:
+            break
+        if "no_ov" in picked:
+            break
         time.sleep(0.45)
-    picked = exec_js(f'''(function(){{
-        const ov = document.querySelector(".cdk-overlay-container");
-        if (!ov) return "no_ov";
-        const items = Array.from(ov.querySelectorAll("button.asset-item"));
-        const wantSrc = {json.dumps(asset_src or "")};
-        const wantLbl = {json.dumps(label or "")}.toLowerCase();
-        let hit = null;
-        if (wantSrc) {{
-            hit = items.find(b => Array.from(b.querySelectorAll("img")).some(i => i.src && (i.src === wantSrc || i.src.includes(wantSrc.slice(0, 48)))));
-        }}
-        if (!hit && wantLbl) {{
-            hit = items.find(b => (b.innerText || "").toLowerCase().includes(wantLbl));
-        }}
-        if (!hit && !wantSrc && !wantLbl) hit = items[0];
-        if (!hit) return "miss:" + items.length;
-        hit.click();
-        return "selected";
-    }})()''')
     if "selected" not in picked:
         exec_js('document.querySelector(".cdk-overlay-backdrop")?.click()')
         return False
     time.sleep(0.35)
     added = exec_js(f'''(function(){{
         const ov = document.querySelector(".cdk-overlay-container");
-        const btn = Array.from(ov?.querySelectorAll("button") || [])
+        if (!ov || !(ov.innerText || "").trim()) return "closed_after_select";
+        const btn = Array.from(ov.querySelectorAll("button") || [])
             .find(b => (b.innerText || "").includes({json.dumps(confirm_text)}) || (b.innerText || "").includes("Add to prompt"));
         if (btn && !btn.disabled) {{ btn.click(); return "added"; }}
         return "no_confirm";
     }})()''')
-    time.sleep(0.5)
+    time.sleep(0.6)
     exec_js('document.querySelector(".cdk-overlay-backdrop")?.click()')
-    return "added" in added
+    return ("added" in added) or ("closed_after_select" in added)
 
 
 def attach_start_frame(asset_src: str = None, label: str = None) -> bool:
@@ -581,11 +598,13 @@ def poll_image(initial_tiles: set, initial_errors: int = 0, timeout: float = 90.
 
 
 def download_image_tile(tile_src: str, dest: str) -> str:
-    """Download a Flow-generated Nano Banana image tile via browser session fetch -> local file."""
+    """Download a Flow-generated Nano Banana image tile at high resolution (=s1280) via browser session."""
     import base64
+    hi_src = tile_src.split("=", 1)[0] + "=s1280" if "flow.google.com/asb/" in tile_src else tile_src
     exec_js(f'''(async function(){{
         window.__dl_img = "";
-        const resp = await fetch({json.dumps(tile_src)});
+        let resp = await fetch({json.dumps(hi_src)});
+        if (!resp.ok) resp = await fetch({json.dumps(tile_src)});
         const blob = await resp.blob();
         const b64 = await new Promise(r => {{
             const fr = new FileReader();
@@ -610,27 +629,35 @@ def download_image_tile(tile_src: str, dest: str) -> str:
 
 def register_flow_character(name: str, image_src: str) -> str:
     """Promote a project image into a reusable Flow Characters asset and return its Character title."""
-    exec_js('document.querySelector(\'button[aria-label="Characters"]\')?.click()')
-    time.sleep(0.7)
-    exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").includes("New character"))?.click()')
-    time.sleep(0.9)
+    exec_js('document.querySelector(".cdk-overlay-backdrop")?.click()')
+    if "/character" not in exec_js("location.href"):
+        exec_js('document.querySelector(\'button[aria-label="Characters"]\')?.click()')
+        time.sleep(0.8)
+        exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").includes("New character"))?.click()')
+        for _ in range(10):
+            if "/character" in exec_js("location.href"):
+                break
+            time.sleep(0.3)
     exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").includes("Add from project"))?.click()')
-    time.sleep(0.8)
+    time.sleep(1.0)
     ok = _pick_modal_asset(tab_label=None, asset_src=image_src, label=None, confirm_text="Add media")
     if not ok:
         exec_js('document.querySelector(\'button[aria-label="Go back"]\')?.click()')
         raise RuntimeError(f"Failed to attach project image to New character for {name}")
     time.sleep(1.0)
     exec_js(f'''(function(){{
+        document.querySelector('button[aria-label="Edit name"]')?.click();
         const inp = document.querySelector('input[aria-label="Character name"]');
         if (inp) {{
             inp.focus();
             inp.value = {json.dumps(name)};
             inp.dispatchEvent(new Event("input", {{bubbles: true}}));
             inp.dispatchEvent(new Event("change", {{bubbles: true}}));
+            inp.dispatchEvent(new KeyboardEvent("keydown", {{key: "Enter", keyCode: 13, bubbles: true}}));
+            inp.blur();
         }}
     }})()''')
-    time.sleep(0.3)
+    time.sleep(0.4)
     exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").trim() === "Done")?.click()')
     time.sleep(1.2)
     exec_js('document.querySelector(\'button[aria-label="All media"]\')?.click()')
