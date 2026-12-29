@@ -115,9 +115,13 @@ def _trusted_submit(match_url: str = None) -> bool:
 
 
 def get_posters() -> list:
+    """Return video thumbnail URLs in feed order (top newest card first), excluding Image/Character tiles."""
     js = '''(function(){
-        const posters = Array.from(document.querySelectorAll("img")).filter(im => 
-            (im.src && im.src.includes("flow-content.google")) || (im.height > 150 && im.height > im.width)
+        const vthumbs = Array.from(document.querySelectorAll('img[alt="Generated video thumbnail"]'))
+            .filter(im => im.src && im.naturalWidth > 80);
+        const posters = vthumbs.length ? vthumbs : Array.from(document.querySelectorAll("img")).filter(im =>
+            (im.src && im.src.includes("flow-content.google")) ||
+            (im.alt !== "Tile displaying a user's image" && im.alt !== "Character thumbnail" && im.height > 150 && im.height > im.width)
         );
         return JSON.stringify(posters.map(p => p.src));
     })()'''
@@ -428,11 +432,13 @@ def poll_render(initial_posters: set, initial_errors: int = 0, timeout: float = 
     while time.time() - start < timeout:
         js = f'''(function(){{
             const body = document.body.innerText || "";
-            const pcts = (body.match(/\\b([1-9]?\\d)%/g) || []).filter(p => p !== "100%");
+            const topBody = body.slice(0, 900);
+            const pcts = (topBody.match(/\\b([1-9]?\\d)%/g) || []).filter(p => p !== "100%");
             const errMatches = body.match(/Sorry, this video failed to generate|We noticed some unusual activity/gi);
             const hasNewError = (errMatches ? errMatches.length : 0) > {initial_errors};
             return JSON.stringify({{
                 pct: pcts.length ? pcts[0] : null,
+                generating: /Generating/i.test(topBody),
                 hasError: hasNewError
             }});
         }})()'''
@@ -450,13 +456,17 @@ def poll_render(initial_posters: set, initial_errors: int = 0, timeout: float = 
             print(f"    progress: {pct}")
             last_pct = pct
 
-        current_posters = set(get_posters())
-        diff = current_posters - initial_posters
-        if len(diff) > 0:
-            time.sleep(1.5)
-            new_poster_src = sorted(diff)[0]
-            print(f"    render completed! New poster: {new_poster_src[:60]}...")
-            return new_poster_src
+        if not pct and not info.get("generating"):
+            cur_list = get_posters()
+            diff = [p for p in cur_list if p not in initial_posters]
+            if diff:
+                time.sleep(1.5)
+                # Re-read top card after thumbnail finishes painting so newest card [0] is never missed
+                cur2 = get_posters()
+                diff2 = [p for p in cur2 if p not in initial_posters]
+                new_poster_src = (diff2 or diff)[0]
+                print(f"    render completed! New poster: {new_poster_src[:60]}...")
+                return new_poster_src
 
         time.sleep(3)
 
@@ -957,18 +967,23 @@ def _selfcheck():
         except RuntimeError:
             pass
 
-        # Edge case 3: poll_render ignores stale initial errors, fails on new errors, captures new poster
+        # Edge case 3: poll_render ignores stale initial errors, ignores lazy tiles while % active,
+        # fails on new errors, and captures newest top poster diff[0]
+        poll_tick = [0]
         def _fake_poll(js, match_url=None):
             if "errMatches" in js:
+                poll_tick[0] += 1
                 has_new = "> 1" not in js  # simulate 1 stale error already on page when initial_errors=1
-                return json.dumps({"pct": None, "hasError": has_new})
+                pct = "25%" if ("> 1" in js and poll_tick[0] == 1) else None
+                return json.dumps({"pct": pct, "generating": False, "hasError": has_new})
             return ""
         globals()["exec_js"] = _fake_poll
         orig_posters = globals()["get_posters"]
-        globals()["get_posters"] = lambda: ["https://flow.google.com/asb/new_poster"]
+        globals()["get_posters"] = lambda: ["https://flow.google.com/asb/top_new", "https://flow.google.com/asb/lazy_old"]
         try:
-            got = poll_render(set(), initial_errors=1, timeout=2.0)
-            assert got == "https://flow.google.com/asb/new_poster", got
+            got = poll_render(set(), initial_errors=1, timeout=5.0)
+            assert got == "https://flow.google.com/asb/top_new", got
+            assert poll_tick[0] >= 2, "poll_render must wait while pct is active"
             try:
                 poll_render(set(), initial_errors=0, timeout=1.0)
                 raise AssertionError("poll_render must fail when error count exceeds initial_errors")
