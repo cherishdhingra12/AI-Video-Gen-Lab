@@ -437,6 +437,8 @@ def error_count() -> int:
 def poll_render(initial_posters: set, initial_errors: int = 0, timeout: float = 240.0) -> str:
     start = time.time()
     last_pct = ""
+    known_posters = set(initial_posters)
+    saw_active = False
 
     while time.time() - start < timeout:
         js = f'''(function(){{
@@ -461,18 +463,20 @@ def poll_render(initial_posters: set, initial_errors: int = 0, timeout: float = 
             raise RuntimeError("Flow reported: Sorry, this video failed to generate.")
 
         pct = info.get("pct")
-        if pct and pct != last_pct:
-            print(f"    progress: {pct}")
-            last_pct = pct
-
-        if not pct and not info.get("generating"):
+        if pct or info.get("generating"):
+            saw_active = True
+            if pct and pct != last_pct:
+                print(f"    progress: {pct}")
+                last_pct = pct
+            known_posters.update(get_posters())
+        else:
             cur_list = get_posters()
-            diff = [p for p in cur_list if p not in initial_posters]
-            if diff:
+            diff = [p for p in cur_list if p not in known_posters]
+            if diff and (saw_active or (time.time() - start) >= 5.0):
                 time.sleep(1.5)
                 # Re-read top card after thumbnail finishes painting so newest card [0] is never missed
                 cur2 = get_posters()
-                diff2 = [p for p in cur2 if p not in initial_posters]
+                diff2 = [p for p in cur2 if p not in known_posters]
                 new_poster_src = (diff2 or diff)[0]
                 print(f"    render completed! New poster: {new_poster_src[:60]}...")
                 return new_poster_src
@@ -998,7 +1002,10 @@ def _selfcheck():
             return ""
         globals()["exec_js"] = _fake_poll
         orig_posters = globals()["get_posters"]
-        globals()["get_posters"] = lambda: ["https://flow.google.com/asb/top_new", "https://flow.google.com/asb/lazy_old"]
+        globals()["get_posters"] = lambda: (
+            ["https://flow.google.com/asb/lazy_old"] if poll_tick[0] <= 1
+            else ["https://flow.google.com/asb/top_new", "https://flow.google.com/asb/lazy_old"]
+        )
         try:
             got = poll_render(set(), initial_errors=1, timeout=5.0)
             assert got == "https://flow.google.com/asb/top_new", got
