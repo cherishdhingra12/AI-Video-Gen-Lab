@@ -458,6 +458,196 @@ def _contact_sheet(frames):
         return None
 
 
+def _rgb_dist(a, b):
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
+
+
+def _median_rgb(img, box):
+    """Median (R, G, B) of cropped PIL region; None if box is empty."""
+    x0, y0, x1, y1 = box
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    x1, y1 = min(img.width, int(x1)), min(img.height, int(y1))
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    crop = img.crop((x0, y0, x1, y1)).resize((24, 24)).convert("RGB")
+    px = list(crop.get_flattened_data() if hasattr(crop, "get_flattened_data") else crop.getdata())
+    if not px:
+        return None
+    return tuple(sorted(c[k] for c in px)[len(px) // 2] for k in range(3))
+
+
+def _norm_chroma_dist(a, b):
+    """Lighting-tolerant normalized RGB distance (0..441 scale)."""
+    ya = max(25.0, 0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2])
+    yb = max(25.0, 0.299 * b[0] + 0.587 * b[1] + 0.114 * b[2])
+    na = tuple(v / ya * 128.0 for v in a)
+    nb = tuple(v / yb * 128.0 for v in b)
+    return _rgb_dist(na, nb)
+
+
+def _face_sig(img, fb):
+    """Extract torso wardrobe RGB and crown-vs-forehead hair signature for one face box."""
+    fx, fy, fw, fh = fb
+    if fw < 36 or fh < 36:
+        return None
+    torso = _median_rgb(img, (fx - 0.25 * fw, fy + 1.30 * fh, fx + 1.25 * fw, fy + 2.35 * fh))
+    if torso is None:
+        return None
+    forehead = _median_rgb(img, (fx + 0.22 * fw, fy + 0.16 * fh, fx + 0.78 * fw, fy + 0.36 * fh))
+    crown = _median_rgb(img, (fx + 0.22 * fw, max(0, fy - 0.24 * fh), fx + 0.78 * fw, max(2, fy + 0.02 * fh)))
+    has_hair = None
+    bald_like = False
+    if forehead and crown and (fy - max(0, fy - 0.24 * fh)) >= 8:
+        fl = 0.299 * forehead[0] + 0.587 * forehead[1] + 0.114 * forehead[2]
+        cl = 0.299 * crown[0] + 0.587 * crown[1] + 0.114 * crown[2]
+        d_fc = _rgb_dist(forehead, crown)
+        has_hair = (fl - cl >= 22.0) and (d_fc >= 26.0)
+        bald_like = (abs(fl - cl) <= 10.0) and (d_fc <= 22.0) and (cl >= 110.0)
+    return {"torso": torso, "has_hair": has_hair, "bald_like": bald_like, "box": fb}
+
+
+def _wardrobe_hair_drift(frames, boxes=None, skip_pos=None):
+    """Deterministic wardrobe & scalp-baldness check anchored on Clip 0's detected cast.
+    Returns [(pos, reason), ...] whenever a prominent character wears a shirt matching NONE of
+    Clip 0's outfits or drops from clear dark/salt-and-pepper hair to a smooth skin crown."""
+    if len(frames) < 2:
+        return []
+    skip = set(skip_pos or ())
+    try:
+        import io
+        from PIL import Image
+        if boxes is None:
+            import caption
+            boxes = caption.faces(frames)
+    except Exception:
+        return []
+    if not boxes:
+        return []
+    imgs = []
+    for png in frames:
+        try:
+            imgs.append(Image.open(io.BytesIO(png)).convert("RGB"))
+        except Exception:
+            imgs.append(None)
+
+    anchor_pos = next((p for p in range(len(frames)) if p not in skip and p < len(boxes) and boxes[p] and imgs[p]), None)
+    if anchor_pos is None:
+        return []
+    anchor_sigs = [s for fb in boxes[anchor_pos] if (s := _face_sig(imgs[anchor_pos], fb))]
+    if not anchor_sigs:
+        return []
+    anchor_torsos = [s["torso"] for s in anchor_sigs]
+    all_haired = all(s["has_hair"] is True for s in anchor_sigs) and any(s["has_hair"] is True for s in anchor_sigs)
+
+    findings = []
+    for p in range(len(frames)):
+        if p == anchor_pos or p in skip or p >= len(boxes) or not boxes[p] or not imgs[p]:
+            continue
+        sigs = [s for fb in boxes[p] if (s := _face_sig(imgs[p], fb))]
+        if not sigs:
+            continue
+        # Only flag prominent faces (largest in frame or close in size) to ignore blurred background extras
+        max_area = max(s["box"][2] * s["box"][3] for s in sigs)
+        prominent = [s for s in sigs if s["box"][2] * s["box"][3] >= 0.45 * max_area]
+        clip_notes = []
+        for s in prominent:
+            t = s["torso"]
+            yt = 0.299 * t[0] + 0.587 * t[1] + 0.114 * t[2]
+            best_raw = min(_rgb_dist(t, at) for at in anchor_torsos)
+            best_chr = min(_norm_chroma_dist(t, at) for at in anchor_torsos)
+            best_dy = min(abs(yt - (0.299 * at[0] + 0.587 * at[1] + 0.114 * at[2])) for at in anchor_torsos)
+            if best_raw > 78.0 and (best_chr > 34.0 or best_dy > 65.0):
+                clip_notes.append(f"wardrobe color shifted far outside Clip {anchor_pos} palette (RGB {t})")
+                break
+        if all_haired and any(s["bald_like"] and s["box"][2] >= 48 for s in prominent):
+            clip_notes.append(f"crown scalp turned bare/bald vs haired cast in Clip {anchor_pos}")
+        if clip_notes:
+            findings.append((p, "; ".join(clip_notes)))
+    return findings
+
+
+def _zoomed_portrait(png, box):
+    """Crop head+upper-torso around a detected face for high-resolution side-by-side VL comparison."""
+    import io
+    from PIL import Image
+    img = Image.open(io.BytesIO(png)).convert("RGB")
+    if box:
+        fx, fy, fw, fh = box
+        cx, cy = fx + fw / 2, fy + fh * 0.72
+        w_crop = max(fw * 2.5, img.width * 0.38)
+        h_crop = w_crop * 1.25
+        x0 = max(0, int(cx - w_crop / 2))
+        y0 = max(0, int(cy - h_crop * 0.42))
+        x1 = min(img.width, int(x0 + w_crop))
+        y1 = min(img.height, int(y0 + h_crop))
+        if x1 - x0 >= 64 and y1 - y0 >= 64:
+            img = img.crop((x0, y0, x1, y1))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _continuity_drift(frames, skip_pos=None):
+    """Compare each clip's main character portrait against ALL prominent cast portraits in Clip 0
+    using vision.compare_continuity. Drift fires only when a clip's character matches NONE of
+    Clip 0's characters (avoids false positives on 2-character reels like Father+Son)."""
+    if len(frames) < 2:
+        return []
+    skip = set(skip_pos or ())
+    try:
+        import caption, vision
+        boxes = caption.faces(frames)
+    except Exception:
+        return []
+    if not boxes:
+        return []
+    anchor_pos = next((p for p in range(len(frames)) if p not in skip and p < len(boxes) and boxes[p]), None)
+    if anchor_pos is None:
+        return []
+    # Keep top-2 largest faces in the anchor frame (e.g. Father & Son), zoomed with upper torso
+    a_boxes = sorted(boxes[anchor_pos], key=lambda bb: bb[2] * bb[3], reverse=True)[:2]
+    anchors = [_zoomed_portrait(frames[anchor_pos], bb) for bb in a_boxes]
+    findings = []
+    for p in range(len(frames)):
+        if p == anchor_pos or p in skip or p >= len(boxes) or not boxes[p]:
+            continue
+        bN = max(boxes[p], key=lambda bb: bb[2] * bb[3])
+        zN = _zoomed_portrait(frames[p], bN)
+        matched = False
+        first_detail = ""
+        for a_png in anchors:
+            r = vision.compare_continuity(vision._pair(a_png, zN, height=640))
+            if r is None:
+                matched = True   # outage / unparseable -> never convict on missing voice
+                break
+            if r.get("consistent") is True:
+                matched = True
+                break
+            if not first_detail and r.get("detail"):
+                first_detail = r["detail"]
+        if not matched:
+            findings.append((p, first_detail or f"hair/facial-hair/outfit drift vs Clip {anchor_pos}"))
+    return findings
+
+
+def check_frames_consistency(frame_paths, anchor_paths=None):
+    """Compare generated image paths (keyframes or clip-0 vs clip-N frames) for wardrobe,
+    hairline/baldness, and zoomed portrait identity drift. Returns [(idx, reason), ...]."""
+    frames = []
+    for p in frame_paths:
+        try:
+            with open(p, "rb") as f:
+                frames.append(f.read())
+        except OSError:
+            continue
+    if len(frames) < 2:
+        return []
+    bad = {pos: reason for pos, reason in _wardrobe_hair_drift(frames)}
+    for pos, reason in _continuity_drift(frames):
+        bad.setdefault(pos, reason)
+    return [(pos, bad[pos]) for pos in sorted(bad)]
+
+
 def _main_face_sheet(frames):
     """Like _contact_sheet, but ISOLATES the main recurring face across every clip first.
 
@@ -625,6 +815,29 @@ def check_character_consistency(reel):
         # comparison is anchored in the wrong time period, so it cannot testify about identity —
         # its LOOK answer is still used, its person answer is not.
         pairs_drift = []
+
+    # Deterministic wardrobe + baldness drift guard + zoomed portrait continuity check
+    # (catches shirt/vest/dhoti swaps & balding/beard drift that coarse 5-panel VLM collages miss).
+    wh_drift = _wardrobe_hair_drift(frames, skip_pos=jump_pos)
+    if wh_drift and 0 not in jump_pos:
+        bad = [i for i in (_idx_of(paths[p]) for p, _ in wh_drift if p < len(paths)) if i is not None]
+        detail = "; ".join(f"clip {_idx_of(paths[p]) if p < len(paths) else p}: {msg}"
+                           for p, msg in wh_drift)
+        return [Reject(
+            f"the recurring character's outfit or hair changes between scenes ({detail})",
+            clips=bad,
+            reason=f"wardrobe/hair drifted from Clip 0 ({detail}): hold the exact same outfit "
+                   "colors, hairline, and character geometry locked in Clip 0")] + notes()
+    cont_drift = _continuity_drift(frames, skip_pos=jump_pos) if 0 not in jump_pos else []
+    if cont_drift:
+        bad = [i for i in (_idx_of(paths[p]) for p, _ in cont_drift if p < len(paths)) if i is not None]
+        detail = "; ".join(f"clip {_idx_of(paths[p]) if p < len(paths) else p}: {msg}"
+                           for p, msg in cont_drift)
+        return [Reject(
+            f"the recurring character's outfit, hair, or facial hair drifts between scenes ({detail})",
+            clips=bad,
+            reason=f"character continuity drifted vs Clip 0 ({detail}): keep exact same hair, "
+                   "facial hair, face, and outfit anchored to Clip 0")] + notes()
 
     def notes():
         """What a declared jump owes a human. Never empty when there is a jump: a comparison that
@@ -1942,6 +2155,59 @@ if __name__ == "__main__":
                     f"{'flag' if _want else 'pass'} it, blocks={_v['block']}"
 
             vision.compare_character = _orig_cmp
+
+            # Step 4 deterministic wardrobe + baldness drift selfcheck (offline PIL portraits)
+            from PIL import Image as _PImg, ImageDraw as _PDraw
+            def _mk_portrait(shirt_rgb, hair_rgb):
+                im = _PImg.new("RGB", (360, 640), (220, 200, 180))
+                dr = _PDraw.Draw(im)
+                dr.rectangle([90, 270, 270, 560], fill=shirt_rgb)    # torso shirt
+                dr.rectangle([120, 100, 240, 260], fill=(215, 165, 130))  # skin face
+                dr.rectangle([120, 72, 240, 130], fill=hair_rgb)    # crown hair / bald skin
+                import io as _io
+                b = _io.BytesIO()
+                im.save(b, format="PNG")
+                return b.getvalue()
+            _fbox = [[(120, 100, 120, 160)]] * 3
+            # 1) Same olive shirt (slightly warmer evening tint) + dark hair -> PASS
+            _same = [
+                _mk_portrait((105, 118, 68), (55, 55, 60)),
+                _mk_portrait((118, 124, 72), (60, 60, 64)),
+                _mk_portrait((98, 110, 62), (50, 50, 55)),
+            ]
+            assert _wardrobe_hair_drift(_same, boxes=_fbox) == [], \
+                f"same olive shirt under warm/cool tint must pass: {_wardrobe_hair_drift(_same, boxes=_fbox)}"
+            # 2) Olive shirt -> bright white dhoti/kurta in clip 1, bald skin scalp in clip 2 -> CATCH BOTH
+            _drifted = [
+                _mk_portrait((105, 118, 68), (55, 55, 60)),
+                _mk_portrait((235, 232, 224), (55, 55, 60)),        # white outfit swap
+                _mk_portrait((105, 118, 68), (215, 165, 130)),      # bald scalp swap
+            ]
+            _wres = _wardrobe_hair_drift(_drifted, boxes=_fbox)
+            assert [p for p, _ in _wres] == [1, 2], f"expected drift on clips 1 & 2, got {_wres}"
+            # 3) Edge case: empty / single-frame / no-face lists never crash
+            assert _wardrobe_hair_drift([], boxes=[]) == []
+            assert _wardrobe_hair_drift([_same[0]], boxes=[[(120, 100, 120, 160)]]) == []
+            assert _wardrobe_hair_drift(_drifted, boxes=_fbox, skip_pos={1, 2}) == []
+
+            # Step 4 zoomed portrait continuity selfcheck (offline mock caption.faces + compare_continuity)
+            import caption as _cap
+            _orig_cf, _orig_cc = _cap.faces, vision.compare_continuity
+            try:
+                _cap.faces = lambda frs: [[(120, 100, 120, 160)]] * len(frs)
+                vision.compare_continuity = lambda pair: {"consistent": True, "detail": ""}
+                assert _continuity_drift(_same) == []
+                _cc_calls = [0]
+                def _fake_cc(pair):
+                    _cc_calls[0] += 1
+                    return {"consistent": False, "detail": "balding vs full hair"} if _cc_calls[0] == 2 else {"consistent": True, "detail": ""}
+                vision.compare_continuity = _fake_cc
+                assert _continuity_drift(_same) == [(2, "balding vs full hair")]
+                # Outage (None) must never convict
+                vision.compare_continuity = lambda pair: None
+                assert _continuity_drift(_same) == []
+            finally:
+                _cap.faces, vision.compare_continuity = _orig_cf, _orig_cc
 
             # BY-EYE FALLBACK (WAVELENGTH §6, hard-never #8): when the ONLY thing wrong with a
             # reel is that a check couldn't run, the reel is shippable but NOT live until a human

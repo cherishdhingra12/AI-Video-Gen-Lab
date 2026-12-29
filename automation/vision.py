@@ -721,6 +721,31 @@ def compare_style(png_pair: bytes):
     return out
 
 
+_CONTINUITY_PROMPT = (
+    "These are two zoomed upper-body character portraits (left vs right) from consecutive scenes "
+    "that MUST depict the SAME character in the SAME outfit and hairstyle. Check carefully for "
+    "Continuity Errors between left and right: "
+    "(1) Did their hair change (e.g. thick hair vs receding hairline/balding, different part or hair color)? "
+    "(2) Did their facial hair change (clean-shaven vs mustache vs full beard/stubble)? "
+    "(3) Did their outfit change (e.g. plain olive shirt vs sweater vest/cardigan/kurta/white collar added)? "
+    'Reply ONLY JSON: {"consistent": true|false, "detail": "specific difference seen or empty"}'
+)
+
+
+def compare_continuity(png_pair: bytes):
+    """Compare two zoomed head+torso portraits for hair, facial-hair, or outfit continuity drift."""
+    try:
+        d = _json_from(_ask(png_pair, _CONTINUITY_PROMPT, max_tokens=600))
+    except Exception:
+        return None
+    if not isinstance(d.get("consistent"), bool):
+        return None
+    det = str(d.get("detail") or "").strip()
+    if det.lower() in _NON_DEFECT or det.lower() in _ECHO or "specific difference seen" in det.lower():
+        det = ""
+    return {"consistent": d["consistent"], "detail": det[:180]}
+
+
 def _pair(a: bytes, b: bytes, height: int = 560) -> bytes:
     """Two PNG frames side by side, scaled to a common height, with a seam between them."""
     import io
@@ -927,6 +952,12 @@ if __name__ == "__main__":
         assert find_control(b"x", [], "an icon with no text") == {"x": 200, "y": 150}
         _ask = lambda png, p, mt=200: '{"index": -1}'  # noqa: E731
         assert find_control(b"x", [{"i": 0, "text": "a", "x": 1, "y": 1, "w": 5, "h": 5}], "absent") is None
+        _ask = lambda png, p, max_tokens=600: '{"consistent": true, "detail": "specific difference seen or empty"}'  # noqa: E731
+        assert compare_continuity(b"x") == {"consistent": True, "detail": ""}
+        _ask = lambda png, p, max_tokens=600: '{"consistent": false, "detail": "balding vs full hair"}'  # noqa: E731
+        assert compare_continuity(b"x") == {"consistent": False, "detail": "balding vs full hair"}
+        _ask = lambda png, p, max_tokens=600: "not json"  # noqa: E731
+        assert compare_continuity(b"x") is None
         print("OK: find_control parses candidate-pick, image-coord, and not-found")
 
         # A pinned VISION_MODEL must be the model actually SENT. Leaving it 'auto' lets the router

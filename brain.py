@@ -477,6 +477,14 @@ class LocalBrain:
             "source": "owner-standing-rule",
         },
         {
+            "slug": "flow-native-character-keyframe-lock",
+            "title": "Lock recurring cast via 0-credit Flow Characters and verified start keyframes before Veo renders",
+            "why": "Independent Text-to-Video prompts drift hair, beard, and wardrobe between scenes. Always generate 0-credit Nano Banana 3 character sheets + Flow Characters and verified scene start keyframes, then drive Veo via Frames mode.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
             "slug": "silent-beat-max-32",
             "title": "Cap oversized (>5.5s) silent B-roll clips at 3.2s during assembly",
             "why": "Unchecked 8s wordless B-roll stalls Reels retention; keeping the middle 3.2s preserves atmosphere while maintaining snappy pacing.",

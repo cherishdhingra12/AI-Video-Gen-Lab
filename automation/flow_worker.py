@@ -69,6 +69,37 @@ def dismiss_modals():
     })()'''
     return exec_js(js)
 
+def _trusted_submit(match_url: str = None) -> bool:
+    """Bring the Flow Chrome window forward and press Return via System Events so Angular treats submit as trusted."""
+    pin = match_url or os.environ.get("FLOW_PROJECT_URL", "project/")
+    focus_script = f'''
+    tell application "Google Chrome"
+        repeat with w in windows
+            set ti to 1
+            repeat with t in tabs of w
+                if (URL of t) contains "{pin}" then
+                    set active tab index of w to ti
+                    set index of w to 1
+                    activate
+                    return "focused"
+                end if
+                set ti to ti + 1
+            end repeat
+        end repeat
+    end tell
+    '''
+    res = subprocess.run(["osascript", "-"], input=focus_script, capture_output=True, text=True)
+    if "focused" not in (res.stdout or ""):
+        return False
+    exec_js('document.querySelector("div.ProseMirror")?.focus()', match_url=match_url)
+    time.sleep(0.25)
+    key_res = subprocess.run(
+        ["osascript", "-e", 'tell application "System Events" to key code 36'],
+        capture_output=True, text=True,
+    )
+    return key_res.returncode == 0
+
+
 def get_posters() -> list:
     js = '''(function(){
         const posters = Array.from(document.querySelectorAll("img")).filter(im => 
@@ -82,58 +113,177 @@ def get_posters() -> list:
     except Exception:
         return []
 
-def ensure_settings(outputs: str = "x1", model: str = "Veo 3.1 - Lite"):
-    """Self-heal Flow generation controls before submitting prompts so x2/wrong-model credits are never burned."""
-    dismiss_modals()
-    js_chk = f'''(function(){{
-        const body = document.body.innerText || "";
-        const wantOut = {json.dumps(outputs)};
-        const wantMod = {json.dumps(model)};
-        return JSON.stringify({{
-            ok_out: body.includes(wantOut),
-            ok_mod: body.includes(wantMod)
-        }});
-    }})()'''
+
+def get_image_tiles() -> list:
+    """Return URLs of Nano Banana generated image tiles currently rendered in Flow."""
+    js = '''(function(){
+        const imgs = Array.from(document.querySelectorAll("img")).filter(im =>
+            im.alt === "Tile displaying a user's image" && im.naturalWidth > 80 && im.src
+        );
+        return JSON.stringify(imgs.map(i => i.src));
+    })()'''
+    raw = exec_js(js)
     try:
-        cur = json.loads(exec_js(js_chk))
-        if cur.get("ok_out") and cur.get("ok_mod"):
-            return
+        return json.loads(raw)
     except Exception:
+        return []
+
+
+def _ui_labels() -> list:
+    """Extract readable settings labels from the Settings trigger / overlay."""
+    raw = exec_js('''(function(){
+        const pill = document.querySelector('button[aria-label="Settings trigger"]');
+        const ov = document.querySelector('.cdk-overlay-container');
+        return JSON.stringify({
+            pill: (pill?.innerText || "").replace(/\\s+/g, " ").trim(),
+            ov: (ov?.innerText || "").replace(/\\s+/g, " ").trim()
+        });
+    })()''')
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {}
+
+
+def ensure_settings(outputs: str = "x1", model: str = "Veo 3.1 - Lite",
+                    media: str = "Video", mode: str = None, aspect: str = None):
+    """Enforce Flow generation controls (Image/Video, Frames/Ingredients, aspect, model, x1-x4)."""
+    dismiss_modals()
+    exec_js('document.querySelector(".cdk-overlay-backdrop")?.click()')
+    time.sleep(0.2)
+    cur = _ui_labels().get("pill", "")
+    need_aspect = aspect == "9:16" and "crop_9_16" not in cur
+    need_media = (media == "Image" and "Nano" not in cur) or (media == "Video" and "Video" not in cur)
+    if cur and outputs in cur and model in cur and not need_aspect and not need_media and mode is None:
         return
-    # Open Flow settings pill (shows model / x1-x4 pill in bottom bar) and enforce x1 + Lite
-    js_open = '''(function(){
-        const els = Array.from(document.querySelectorAll("button, [role='button']"));
-        const pill = els.find(el => /Veo\\s*3\\.1/i.test(el.innerText || "") || /\\bx[1-4]\\b/.test(el.innerText || ""));
+    opened = exec_js('''(function(){
+        const pill = document.querySelector('button[aria-label="Settings trigger"]') ||
+            Array.from(document.querySelectorAll("button, [role='button']")).find(el =>
+                /Veo\\s*3\\.1|Nano\\s*Banana|\\bx[1-4]\\b/.test(el.innerText || ""));
         if (pill) { pill.click(); return "opened"; }
         return "no_pill";
-    })()'''
-    if "opened" not in exec_js(js_open):
+    })()''')
+    if "opened" not in opened:
         return
-    time.sleep(0.7)
-    js_pick = f'''(function(){{
-        const c = document.querySelector(".cdk-overlay-container") || document.body;
-        const hits = [];
-        for (const el of c.querySelectorAll("button, [role='option'], [role='menuitem'], [role='tab'], div, span")) {{
-            const t = (el.innerText || "").trim();
-            if (t === {json.dumps(outputs)} || t === {json.dumps(model)}) {{
-                el.click();
-                hits.push(t);
-            }}
+    time.sleep(0.5)
+    for target in [x for x in (media, mode, aspect, outputs) if x]:
+        exec_js(f'''(function(){{
+            const ov = document.querySelector(".cdk-overlay-container") || document.body;
+            const els = Array.from(ov.querySelectorAll("button, [role='radio'], [role='option'], [role='menuitem'], div, span"));
+            const hit = els.find(el => (el.innerText || "").trim().endsWith({json.dumps(target)}) ||
+                                       (el.innerText || "").trim() === {json.dumps(target)});
+            if (hit) hit.click();
+        }})()''')
+        time.sleep(0.3)
+    # Pick model via dropdown trigger when not already selected
+    exec_js(f'''(function(){{
+        const ov = document.querySelector(".cdk-overlay-container") || document.body;
+        if ((ov.innerText || "").includes({json.dumps(model)})) {{
+            const opt = Array.from(ov.querySelectorAll("button, [role='option'], [role='menuitem']"))
+                .find(el => (el.innerText || "").includes({json.dumps(model)}));
+            if (opt && opt.getAttribute("aria-label") !== "Select model family") return;
         }}
-        return hits.join(",") || "unchanged";
-    }})()'''
-    print(f"  [Flow Worker] settings check -> {exec_js(js_pick)}")
-    time.sleep(0.4)
-    exec_js('document.body.click()')
+        const dd = ov.querySelector('button[aria-label="Select model family"]') ||
+            Array.from(ov.querySelectorAll("button")).find(b => /Nano|Veo/.test(b.innerText || ""));
+        if (dd) dd.click();
+    }})()''')
+    time.sleep(0.35)
+    exec_js(f'''(function(){{
+        const ov = document.querySelector(".cdk-overlay-container") || document.body;
+        const hit = Array.from(ov.querySelectorAll("button, [role='option'], [role='menuitem'], div, span"))
+            .find(el => (el.innerText || "").includes({json.dumps(model)}) && el.getAttribute("aria-label") !== "Select model family");
+        if (hit) hit.click();
+    }})()''')
+    time.sleep(0.3)
+    exec_js('document.querySelector(".cdk-overlay-backdrop")?.click() || document.body.click()')
 
 
 def clear_ingredients():
-    """Remove any attached prompt ingredient chips before starting a fresh un-anchored shot."""
+    """Remove prompt text and any attached Ingredient or Start/End Frame chips."""
     exec_js('''(function(){
         const btn = document.querySelector('button[aria-label="Clear prompt"]');
         if (btn) btn.click();
-        document.querySelectorAll('button[aria-label="Ingredient"]').forEach(b => b.click());
+        document.querySelectorAll('button[aria-label="Ingredient"], button[aria-label="Image ingredient"]').forEach(b => b.click());
     })()''')
+
+
+def _pick_modal_asset(tab_label: str = None, asset_src: str = None, label: str = None,
+                      confirm_text: str = "Add to prompt") -> bool:
+    """Select an asset by exact URL token or label inside an open Flow Select-media / Ingredients overlay."""
+    if tab_label:
+        exec_js(f'''(function(){{
+            const ov = document.querySelector(".cdk-overlay-container");
+            const tab = Array.from(ov?.querySelectorAll("button") || [])
+                .find(b => (b.innerText || "").includes({json.dumps(tab_label)}));
+            if (tab) tab.click();
+        }})()''')
+        time.sleep(0.45)
+    picked = exec_js(f'''(function(){{
+        const ov = document.querySelector(".cdk-overlay-container");
+        if (!ov) return "no_ov";
+        const items = Array.from(ov.querySelectorAll("button.asset-item"));
+        const wantSrc = {json.dumps(asset_src or "")};
+        const wantLbl = {json.dumps(label or "")}.toLowerCase();
+        let hit = null;
+        if (wantSrc) {{
+            hit = items.find(b => Array.from(b.querySelectorAll("img")).some(i => i.src && (i.src === wantSrc || i.src.includes(wantSrc.slice(0, 48)))));
+        }}
+        if (!hit && wantLbl) {{
+            hit = items.find(b => (b.innerText || "").toLowerCase().includes(wantLbl));
+        }}
+        if (!hit && !wantSrc && !wantLbl) hit = items[0];
+        if (!hit) return "miss:" + items.length;
+        hit.click();
+        return "selected";
+    }})()''')
+    if "selected" not in picked:
+        exec_js('document.querySelector(".cdk-overlay-backdrop")?.click()')
+        return False
+    time.sleep(0.35)
+    added = exec_js(f'''(function(){{
+        const ov = document.querySelector(".cdk-overlay-container");
+        const btn = Array.from(ov?.querySelectorAll("button") || [])
+            .find(b => (b.innerText || "").includes({json.dumps(confirm_text)}) || (b.innerText || "").includes("Add to prompt"));
+        if (btn && !btn.disabled) {{ btn.click(); return "added"; }}
+        return "no_confirm";
+    }})()''')
+    time.sleep(0.5)
+    exec_js('document.querySelector(".cdk-overlay-backdrop")?.click()')
+    return "added" in added
+
+
+def attach_start_frame(asset_src: str = None, label: str = None) -> bool:
+    """Attach a verified Nano Banana start-frame asset into Video Frames -> Start slot."""
+    exec_js('document.querySelectorAll(\'button[aria-label="Image ingredient"]\').forEach(b => b.click())')
+    time.sleep(0.3)
+    opened = exec_js('''(function(){
+        const chip = Array.from(document.querySelectorAll("button.empty-chip"))
+            .find(b => (b.innerText || "").trim() === "Start");
+        if (chip) { chip.click(); return "opened"; }
+        return "no_start_slot";
+    })()''')
+    if "opened" not in opened:
+        return False
+    time.sleep(0.6)
+    ok = _pick_modal_asset(tab_label="Images", asset_src=asset_src, label=label, confirm_text="Add to prompt")
+    if not ok:
+        return False
+    has = exec_js('document.querySelector(\'button[aria-label="Image ingredient"]\') ? "yes" : "no"')
+    return "yes" in has
+
+
+def attach_character_ingredients(refs: list) -> int:
+    """Attach Flow-native Character assets into the active prompt box (Image or Video Ingredients mode)."""
+    attached = 0
+    for ref in (refs or []):
+        src = ref.get("src") if isinstance(ref, dict) else None
+        lbl = ref.get("title") or ref.get("name") if isinstance(ref, dict) else str(ref)
+        exec_js('document.querySelector(\'button[aria-label="Add ingredients to the prompt box"]\')?.click()')
+        time.sleep(0.6)
+        if _pick_modal_asset(tab_label="Characters", asset_src=src, label=lbl, confirm_text="Add to prompt"):
+            attached += 1
+        time.sleep(0.35)
+    return attached
 
 
 def attach_anchor(img_path: str) -> bool:
@@ -185,10 +335,11 @@ def attach_anchor(img_path: str) -> bool:
     return "picked" in picked or exec_js('''document.querySelector('button[aria-label="Ingredient"]') ? "yes" : "no"''') == "yes"
 
 
-def submit_prompt(prompt: str, anchor_path: str = None) -> bool:
+def submit_prompt(prompt: str, anchor_path: str = None, keep_ingredients: bool = False) -> bool:
     dismiss_modals()
-    clear_ingredients()
-    time.sleep(0.4)
+    if not keep_ingredients:
+        clear_ingredients()
+        time.sleep(0.4)
     if anchor_path:
         if attach_anchor(anchor_path):
             print(f"    attached visual reference ingredient: {os.path.basename(anchor_path)}")
@@ -207,7 +358,7 @@ def submit_prompt(prompt: str, anchor_path: str = None) -> bool:
     if "typed" not in res:
         raise RuntimeError(f"Failed to type prompt: {res}")
     
-    time.sleep(1.2)
+    time.sleep(0.9)
     js_click = '''(function(){
         const btn = document.querySelector(".generate-icon-button") ||
                     document.querySelector('button[aria-label="Start generation"]');
@@ -220,6 +371,13 @@ def submit_prompt(prompt: str, anchor_path: str = None) -> bool:
     res = exec_js(js_click)
     if "clicked" not in res:
         raise RuntimeError(f"Failed to click generate button: {res}")
+    time.sleep(1.0)
+    still = exec_js('''(function(){
+        const pm = document.querySelector("div.ProseMirror");
+        return ((pm?.innerText || "").trim().length > 5 && !/Generating|\\b\\d+%/.test(document.body.innerText || "")) ? "unsubmitted" : "ok";
+    })()''')
+    if "unsubmitted" in still:
+        _trusted_submit()
     return True
 
 def error_count() -> int:
@@ -405,6 +563,196 @@ def download_poster(poster_src: str, dest: str, timeout: float = 60.0) -> str:
     print(f"    saved {dest} ({os.path.getsize(dest)} bytes)")
     return dest
 
+def poll_image(initial_tiles: set, initial_errors: int = 0, timeout: float = 90.0) -> str:
+    """Wait for a new 0-credit Nano Banana image tile to appear cleanly in Flow."""
+    start = time.time()
+    while time.time() - start < timeout:
+        if error_count() > initial_errors:
+            raise RuntimeError("Flow image generation reported an error.")
+        diff = set(get_image_tiles()) - initial_tiles
+        busy = "busy" in exec_js('/Generating|\\b\\d+%/i.test(document.body.innerText||"") ? "busy" : "idle"')
+        if diff and not busy:
+            return sorted(diff)[0]
+        time.sleep(2.0)
+    diff = set(get_image_tiles()) - initial_tiles
+    if diff:
+        return sorted(diff)[0]
+    raise TimeoutError(f"Flow image render timed out after {timeout}s")
+
+
+def download_image_tile(tile_src: str, dest: str) -> str:
+    """Download a Flow-generated Nano Banana image tile via browser session fetch -> local file."""
+    import base64
+    exec_js(f'''(async function(){{
+        window.__dl_img = "";
+        const resp = await fetch({json.dumps(tile_src)});
+        const blob = await resp.blob();
+        const b64 = await new Promise(r => {{
+            const fr = new FileReader();
+            fr.onload = () => r(String(fr.result).split(",")[1] || "");
+            fr.readAsDataURL(blob);
+        }});
+        window.__dl_img = b64;
+    }})()''')
+    b64 = ""
+    for _ in range(15):
+        time.sleep(0.3)
+        b64 = exec_js('window.__dl_img || ""')
+        if b64:
+            break
+    if not b64:
+        raise RuntimeError(f"Failed to download image tile: {tile_src[:60]}")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(base64.b64decode(b64))
+    return dest
+
+
+def register_flow_character(name: str, image_src: str) -> str:
+    """Promote a project image into a reusable Flow Characters asset and return its Character title."""
+    exec_js('document.querySelector(\'button[aria-label="Characters"]\')?.click()')
+    time.sleep(0.7)
+    exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").includes("New character"))?.click()')
+    time.sleep(0.9)
+    exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").includes("Add from project"))?.click()')
+    time.sleep(0.8)
+    ok = _pick_modal_asset(tab_label=None, asset_src=image_src, label=None, confirm_text="Add media")
+    if not ok:
+        exec_js('document.querySelector(\'button[aria-label="Go back"]\')?.click()')
+        raise RuntimeError(f"Failed to attach project image to New character for {name}")
+    time.sleep(1.0)
+    exec_js(f'''(function(){{
+        const inp = document.querySelector('input[aria-label="Character name"]');
+        if (inp) {{
+            inp.focus();
+            inp.value = {json.dumps(name)};
+            inp.dispatchEvent(new Event("input", {{bubbles: true}}));
+            inp.dispatchEvent(new Event("change", {{bubbles: true}}));
+        }}
+    }})()''')
+    time.sleep(0.3)
+    exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").trim() === "Done")?.click()')
+    time.sleep(1.2)
+    exec_js('document.querySelector(\'button[aria-label="All media"]\')?.click()')
+    time.sleep(0.5)
+    return name
+
+
+def _cast_specs(shot: dict) -> dict:
+    """Build character portrait specs from shotlist.json `characters` or `world` text."""
+    import re
+    if isinstance(shot.get("characters"), dict) and shot["characters"]:
+        return {str(k): str(v) for k, v in shot["characters"].items()}
+    world = shot.get("world") or ""
+    specs = {}
+    for m in re.finditer(r'\b([A-Z][A-Z0-9_]{1,18})\s*\(([^()]{15,360})\)', world):
+        name = m.group(1).title()
+        desc = m.group(2).strip()
+        specs[name] = (
+            f"3-D animated feature character reference sheet portrait of {name} ({desc}), "
+            "plain soft neutral light grey studio background, even lighting, full head and upper-body, no text"
+        )
+    return specs
+
+
+def _load_manifest(kf_dir: str) -> dict:
+    p = os.path.join(kf_dir, "manifest.json")
+    if os.path.exists(p):
+        try:
+            return json.load(open(p, encoding="utf-8"))
+        except Exception:
+            pass
+    return {"characters": {}, "frames": {}}
+
+
+def _save_manifest(kf_dir: str, man: dict):
+    os.makedirs(kf_dir, exist_ok=True)
+    with open(os.path.join(kf_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(man, f, indent=2, ensure_ascii=False)
+
+
+def _keyframe_prompt(shot: dict, clip: dict) -> str:
+    """Distill a 0-credit Nano Banana 3 scene start-keyframe prompt without spoken dialogue text."""
+    import re
+    world = shot.get("world") or ""
+    style = shot.get("style") or "3-D animation"
+    raw = clip.get("prompt") or ""
+    # Strip direct speech phrases so image model draws posed characters cleanly without text bubbles
+    cleaned = re.sub(r'\b(?:speaks?|says?|replies?|asks?|answers?)\b[^.;]*', '', raw, flags=re.I)
+    return (
+        f"{style}. {world}. Opening frame of this exact shot: {cleaned.strip()}. "
+        "Keep exact cast faces, hair, facial hair, and wardrobe consistent. "
+        "Vertical 9:16 composition, zero text, zero speech bubbles, zero watermarks."
+    )
+
+
+def ensure_keyframes(project: str, shot: dict, max_rerolls: int = 2) -> dict:
+    """Steps 1 & 2 (0 credits): Generate & verify Flow Characters + aligned start keyframes before Veo renders."""
+    import qc
+    kf_dir = os.path.join(ROOT, "projects", project, "keyframes")
+    os.makedirs(kf_dir, exist_ok=True)
+    man = _load_manifest(kf_dir)
+    specs = _cast_specs(shot)
+
+    # Step 1: 0-credit Nano Banana 3 character sheets -> Flow Characters
+    for name, cprompt in specs.items():
+        cur = man["characters"].get(name) or {}
+        if cur.get("src") and cur.get("path") and os.path.exists(cur["path"]):
+            continue
+        print(f"  [Flow Worker] Step 1 (0 credits): generating Character sheet for {name}...")
+        ensure_settings(outputs="x1", model="Nano Banana 3", media="Image", aspect="9:16")
+        before = set(get_image_tiles())
+        errs = error_count()
+        submit_prompt(cprompt)
+        src = poll_image(before, initial_errors=errs)
+        cpath = os.path.join(kf_dir, f"char_{name.lower().replace(' ', '_')}.png")
+        download_image_tile(src, cpath)
+        title = register_flow_character(name, src)
+        man["characters"][name] = {"src": src, "title": title, "path": cpath}
+        _save_manifest(kf_dir, man)
+
+    char_refs = [{"title": v.get("title") or k} for k, v in man["characters"].items()]
+
+    # Step 2: 0-credit Nano Banana 3 scene start keyframes with Characters attached
+    clips = shot.get("clips") or []
+    def _gen_kf(clip):
+        idx = int(clip["idx"])
+        fpath = os.path.join(kf_dir, f"frame_{idx:03d}.png")
+        ensure_settings(outputs="x1", model="Nano Banana 3", media="Image", aspect="9:16")
+        clear_ingredients()
+        if char_refs:
+            attach_character_ingredients(char_refs)
+        before = set(get_image_tiles())
+        errs = error_count()
+        submit_prompt(_keyframe_prompt(shot, clip), keep_ingredients=bool(char_refs))
+        src = poll_image(before, initial_errors=errs)
+        download_image_tile(src, fpath)
+        man["frames"][str(idx)] = {"src": src, "path": fpath}
+        _save_manifest(kf_dir, man)
+
+    for c in clips:
+        idx = str(c["idx"])
+        cur = man["frames"].get(idx) or {}
+        if cur.get("src") and cur.get("path") and os.path.exists(cur["path"]):
+            continue
+        print(f"  [Flow Worker] Step 2 (0 credits): generating keyframe {idx}...")
+        _gen_kf(c)
+
+    # Zero-credit consistency gate across all generated keyframes
+    paths = [man["frames"][str(c["idx"])]["path"] for c in clips if str(c["idx"]) in man["frames"]]
+    for attempt in range(max_rerolls + 1):
+        drifts = qc.check_frames_consistency(paths)
+        if not drifts:
+            break
+        if attempt == max_rerolls:
+            detail = "; ".join(f"frame {pos}: {why}" for pos, why in drifts)
+            raise RuntimeError(f"0-credit keyframes failed consistency gate before video render: {detail}")
+        print(f"  [Flow Worker] Step 2 drift caught at 0 credits -> rerolling {[clips[p]['idx'] for p, _ in drifts]}")
+        for pos, _ in drifts:
+            _gen_kf(clips[pos])
+    return man
+
+
 def _early_look_clip0(project: str, dest: str) -> list:
     """Run runner._early_look on Clip 0 before spending credits on Clips 1-4."""
     if not dest or not os.path.exists(dest):
@@ -419,9 +767,9 @@ def _early_look_clip0(project: str, dest: str) -> list:
 
 def run_pipeline(project: str = "javni-ki-dhun", clip0_only: bool = False):
     ensure_in_project()
-    ensure_settings("x1", "Veo 3.1 - Lite")
     st = State()
     shot_p = os.path.join(ROOT, "projects", project, "shotlist.json")
+    shot = {}
     if os.path.exists(shot_p):
         try:
             import agents
@@ -435,6 +783,15 @@ def run_pipeline(project: str = "javni-ki-dhun", clip0_only: bool = False):
                 print(f"  [Flow Worker] WARNING: rendered clip(s) {sync['stale_done']} have stale world/speaker prompts vs shotlist.json")
         except Exception as e:
             print(f"  [Flow Worker] prompt sync skipped ({e})")
+
+    manifest = {"characters": {}, "frames": {}}
+    use_keyframes = os.environ.get("AIVGL_FLOW_KEYFRAMES", "1") == "1"
+    if use_keyframes and shot.get("clips"):
+        manifest = ensure_keyframes(project, shot)
+
+    ensure_settings("x1", "Veo 3.1 - Lite", media="Video",
+                    mode=("Frames" if manifest.get("frames") else None),
+                    aspect=("9:16" if (shot.get("aspect") or "9:16") == "9:16" else None))
     clips = st.project_clips(project)
     anchor_supported = os.environ.get("AIVGL_FLOW_ANCHOR", "0") == "1"
 
@@ -453,17 +810,30 @@ def run_pipeline(project: str = "javni-ki-dhun", clip0_only: bool = False):
         initial_errs = error_count()
         print(f"  existing posters before submit: {len(initial_posters)}")
 
-        anchor_p = job["first_png"] if "first_png" in job.keys() else None
-        if not anchor_p and idx > 0 and anchor_supported:
-            c0 = os.path.join(ROOT, "projects", project, "clips", "clip_000.mp4")
-            ref_jpg = os.path.join(ROOT, "projects", project, "clips", "anchor_clip0.jpg")
-            if os.path.exists(c0):
-                subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "1.5", "-i", c0,
-                                "-frames:v", "1", "-q:v", "2", ref_jpg], check=False)
-                if os.path.exists(ref_jpg):
-                    anchor_p = ref_jpg
+        kf_entry = (manifest.get("frames") or {}).get(str(idx)) or {}
+        kf_src = kf_entry.get("src")
+        keep_ing = False
+        anchor_p = None
+        if kf_src:
+            ensure_settings("x1", "Veo 3.1 - Lite", media="Video", mode="Frames")
+            clear_ingredients()
+            if attach_start_frame(asset_src=kf_src):
+                keep_ing = True
+                print(f"    attached Step 3 Start Frame for Clip {idx}")
+            else:
+                raise RuntimeError(f"Could not attach Start Frame for Clip {idx} ({kf_src[:48]})")
+        else:
+            anchor_p = job["first_png"] if "first_png" in job.keys() else None
+            if not anchor_p and idx > 0 and anchor_supported:
+                c0 = os.path.join(ROOT, "projects", project, "clips", "clip_000.mp4")
+                ref_jpg = os.path.join(ROOT, "projects", project, "clips", "anchor_clip0.jpg")
+                if os.path.exists(c0):
+                    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "1.5", "-i", c0,
+                                    "-frames:v", "1", "-q:v", "2", ref_jpg], check=False)
+                    if os.path.exists(ref_jpg):
+                        anchor_p = ref_jpg
         st.set_status(job["id"], "submitting", site="flow", account="a1")
-        submit_prompt(job["prompt"], anchor_path=anchor_p)
+        submit_prompt(job["prompt"], anchor_path=anchor_p, keep_ingredients=keep_ing)
 
         st.set_status(job["id"], "rendering", site="flow", account="a1")
         try:
@@ -492,6 +862,21 @@ def run_pipeline(project: str = "javni-ki-dhun", clip0_only: bool = False):
                 st.set_status(job["id"], "failed", error=msg[:300])
                 st.close()
                 raise RuntimeError(msg)
+        elif use_keyframes and shot.get("clips"):
+            c0 = os.path.join(ROOT, "projects", project, "clips", "clip_000.mp4")
+            if os.path.exists(c0):
+                import qc
+                f0_p = os.path.join(ROOT, "projects", project, "keyframes", "_chk_0.png")
+                fN_p = os.path.join(ROOT, "projects", project, "keyframes", f"_chk_{idx}.png")
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "1.5", "-i", c0, "-frames:v", "1", f0_p], check=False)
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "2.0", "-i", dest, "-frames:v", "1", fN_p], check=False)
+                if os.path.exists(f0_p) and os.path.exists(fN_p):
+                    clip_drift = qc.check_frames_consistency([f0_p, fN_p])
+                    if clip_drift:
+                        msg = f"Clip {idx} drifted from Clip 0 immediately after render: " + "; ".join(w for _, w in clip_drift)
+                        st.set_status(job["id"], "failed", error=msg[:300])
+                        st.close()
+                        raise RuntimeError(msg)
         if clip0_only and idx == 0:
             print("  [Flow Worker] --clip0-only gate: stopping after Clip 0 for visual check before Clips 1-4.")
             st.close()
@@ -565,7 +950,7 @@ def _selfcheck():
             globals()["ensure_in_project"] = lambda: "https://flow.google.com/project/test"
             globals()["ensure_settings"] = lambda *a, **kw: None
             globals()["error_count"] = lambda: 0
-            globals()["submit_prompt"] = lambda p, anchor_path=None: submitted.append((p, anchor_path))
+            globals()["submit_prompt"] = lambda p, anchor_path=None, **kw: submitted.append((p, anchor_path))
             globals()["poll_render"] = lambda *a, **kw: "https://flow.google.com/asb/p0"
             globals()["download_poster"] = lambda u, d: d
             globals()["State"] = lambda path=dbp: __import__("state").State(path=dbp)
@@ -587,7 +972,59 @@ def _selfcheck():
                 assert len(submitted) == 1, f"Clip 1 must never submit after Clip 0 drift, submitted={submitted}"
             finally:
                 globals().update(orig_funcs)
-        print("OK: flow_worker selfcheck & edge cases passed (home nav, missing tab, stale error delta, clip0 & early_look gates)")
+
+        # Edge case 6: attach_start_frame fails cleanly when picker overlay missing or asset absent
+        globals()["exec_js"] = lambda js, match_url=None: "no_start_slot"
+        assert attach_start_frame(asset_src="https://flow.google.com/asb/missing") is False
+        globals()["exec_js"] = lambda js, match_url=None: "opened" if "empty-chip" in js else ("miss:0" if "asset-item" in js else "")
+        assert attach_start_frame(asset_src="https://flow.google.com/asb/missing") is False
+
+        # Edge case 7: _cast_specs extracts cast sheets & ensure_keyframes re-rolls ONLY drifted frame (0 credits)
+        sample_shot = {
+            "world": "Warm hallway. ROHAN (26yo son in maroon sweater) on left; PAPA (62yo dad in olive shirt) on right.",
+            "style": "3-D animation",
+            "clips": [{"idx": 0, "prompt": "Papa looks calm and speaks aloud."}, {"idx": 1, "prompt": "Papa waves gently."}],
+        }
+        cs = _cast_specs(sample_shot)
+        assert set(cs) == {"Rohan", "Papa"}, cs
+        with tempfile.TemporaryDirectory() as td2:
+            kf_proj = "kf_test_proj"
+            kf_root = os.path.join(td2, "projects", kf_proj)
+            os.makedirs(os.path.join(kf_root, "keyframes"), exist_ok=True)
+            orig_root = globals()["ROOT"]
+            globals()["ROOT"] = td2
+            gen_calls = []
+            reroll_qc_calls = [0]
+            orig_kfs = {k: globals()[k] for k in ("ensure_settings", "clear_ingredients", "attach_character_ingredients", "get_image_tiles", "error_count", "submit_prompt", "poll_image", "download_image_tile", "register_flow_character")}
+            globals()["ensure_settings"] = lambda *a, **kw: None
+            globals()["clear_ingredients"] = lambda: None
+            globals()["attach_character_ingredients"] = lambda refs: len(refs)
+            globals()["get_image_tiles"] = lambda: []
+            globals()["error_count"] = lambda: 0
+            globals()["submit_prompt"] = lambda p, **kw: gen_calls.append(p)
+            globals()["poll_image"] = lambda b, **kw: f"https://flow.google.com/asb/tile_{len(gen_calls)}"
+            def _fake_dl(src, dest):
+                open(dest, "wb").write(b"png")
+                return dest
+            globals()["download_image_tile"] = _fake_dl
+            globals()["register_flow_character"] = lambda n, s: n
+            import qc as _qc
+            _orig_cfc = _qc.check_frames_consistency
+            def _fake_cfc(paths):
+                reroll_qc_calls[0] += 1
+                return [(1, "wardrobe drift")] if reroll_qc_calls[0] == 1 else []
+            _qc.check_frames_consistency = _fake_cfc
+            try:
+                man = ensure_keyframes(kf_proj, sample_shot, max_rerolls=2)
+                assert set(man["characters"]) == {"Rohan", "Papa"}
+                assert set(man["frames"]) == {"0", "1"}
+                # 2 chars + 2 frames + 1 single reroll of frame 1 = 5 calls (NOT re-rolling frame 0 or chars)
+                assert len(gen_calls) == 5, f"expected 5 gen calls, got {len(gen_calls)}"
+            finally:
+                globals().update(orig_kfs)
+                globals()["ROOT"] = orig_root
+                _qc.check_frames_consistency = _orig_cfc
+        print("OK: flow_worker selfcheck & edge cases passed (home nav, missing tab, stale error delta, clip0, Frames, & keyframe gates)")
     finally:
         globals()["exec_js"] = orig_exec
 
