@@ -405,12 +405,15 @@ def submit_prompt(prompt: str, anchor_path: str = None, keep_ingredients: bool =
     res = exec_js(js_click)
     if "clicked" not in res:
         raise RuntimeError(f"Failed to click generate button: {res}")
-    time.sleep(1.0)
-    still = exec_js('''(function(){
-        const pm = document.querySelector("div.ProseMirror");
-        return ((pm?.innerText || "").trim().length > 5 && !/Generating|\\b\\d+%/.test(document.body.innerText || "")) ? "unsubmitted" : "ok";
-    })()''')
-    if "unsubmitted" in still:
+    for _ in range(2):
+        time.sleep(1.1)
+        still = exec_js('''(function(){
+            const pm = document.querySelector("div.ProseMirror");
+            const txt = document.body.innerText || "";
+            return ((pm?.innerText || "").trim().length > 5 && !/Generating|\\b\\d+%/.test(txt)) ? "unsubmitted" : "ok";
+        })()''')
+        if "unsubmitted" not in still:
+            break
         _trusted_submit()
     return True
 
