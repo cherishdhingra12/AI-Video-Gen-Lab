@@ -96,20 +96,36 @@ def _load(project_dir, name, default=None):
 
 
 def _free_spans(project_dir, dur):
-    """The times in the SHIPPED cut with no card on screen. A cover frame must not already carry
-    a card — `caption_place.json` says exactly where each one sits (it is written post-pace, in
-    the shipped timeline, which is the same timeline the frame is taken from)."""
+    """The times in the SHIPPED cut with no card (and ideally no burned subtitle) on screen."""
     place = _load(project_dir, "caption_place.json", {}) or {}
-    busy = sorted((float(v["start"]), float(v["end"])) for v in place.values()
-                  if isinstance(v, dict) and "start" in v)
-    spans, cur = [], 0.0
-    for s, e in busy:
-        if s - cur > 0.6:
-            spans.append((cur, s))
-        cur = max(cur, e)
-    if dur - cur > 0.6:
-        spans.append((cur, dur))
-    return spans or [(0.0, dur)]
+    card_busy = sorted((float(v["start"]), float(v["end"])) for v in place.values()
+                       if isinstance(v, dict) and "start" in v)
+    subs = _load(project_dir, "sub_intervals.json", []) or []
+    sub_busy = [(float(s["start"]), float(s["end"])) for s in subs
+                if isinstance(s, dict) and "start" in s and "end" in s]
+
+    def _gaps(iv):
+        # Merge overlapping intervals so out-of-order sub/card windows still produce monotonic spans
+        merged = []
+        for s, e in sorted(iv):
+            if merged and s <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+        spans, cur = [], 0.0
+        for s, e in merged:
+            if s - cur > 0.6:
+                spans.append((cur, s))
+            cur = max(cur, e)
+        if dur - cur > 0.6:
+            spans.append((cur, dur))
+        return spans
+
+    if sub_busy:
+        clean = _gaps(card_busy + sub_busy)
+        if clean:
+            return clean
+    return _gaps(card_busy) or [(0.0, dur)]
 
 
 def _cover_frame(project_dir, final, dur):
@@ -133,6 +149,8 @@ def _cover_frame(project_dir, final, dur):
     if isinstance(n, int):
         src = os.path.join(_CLIPS_ROOT, os.path.basename(os.path.abspath(project_dir)),
                            f"clip_{n:03d}.mp4")
+        if not os.path.exists(src):
+            src = os.path.join(project_dir, "clips", f"clip_{n:03d}.mp4")
         if os.path.exists(src):
             return src, (t if t is not None and 0 <= t < (_dur(src) or 1.0) else 0.0)
     if t is not None and 0 <= t < dur:
@@ -165,12 +183,20 @@ def cover(project_dir):
     # instead of shipping a cover whose only line the profile grid crops off. It reads the frames
     # the card will actually sit over, so it is asked about the frame's OWN file.
     lo, hi = int(GRID[0] * caption.H), int(GRID[1] * caption.H) - h
-    y = caption.find_empty_band(src, t, min(t + 0.4, cdur), h, lo_frac=GRID[0], hi_frac=GRID[1])
-    y = max(lo, min(y, hi)) if y is not None else max(0, (int(GRID[1] * caption.H) - h) // 2)
+    want_y = (_load(project_dir, "cover.json", {}) or {}).get("y")
+    if isinstance(want_y, (int, float)):
+        y = max(lo, min(int(want_y), hi))
+    else:
+        y = caption.find_empty_band(src, t, min(t + 0.4, cdur), h, lo_frac=GRID[0], hi_frac=GRID[1])
+        y = max(lo, min(y, hi)) if y is not None else max(0, (int(GRID[1] * caption.H) - h) // 2)
     assert y >= lo and (y + h <= int(GRID[1] * caption.H) or h > hi - lo), \
         f"the cover's line left the grid square: y={y}, card {h}px, square {lo}-{hi}"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", src,
-                    "-frames:v", "1", out], check=True)
+    cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", src]
+    if src != final:
+        # Raw clip covers bypass assemble's logo pass; strip the standard bottom-right corner mark.
+        cmd += ["-vf", "delogo=x=634:y=1248:w=84:h=30"]
+    cmd += ["-frames:v", "1", out]
+    subprocess.run(cmd, check=True)
     base = Image.open(out).convert("RGBA")
     card = os.path.join(project_dir, ".cover_card.png")
     caption.render(lines, card, y=y, font=font, **COVER_STYLE)
@@ -524,6 +550,10 @@ def _selfcheck():
     t = _cover_frame(pdir, os.path.join(pdir, "final_veo.mp4"), 4.0)[1]
     assert not any(s <= t <= e for s, e in ((0.4, 1.4), (2.0, 2.8))), \
         f"the cover frame must not land under a card: t={t}"
+    json.dump([{"start": 2.8, "end": 3.2}], open(os.path.join(pdir, "sub_intervals.json"), "w"))
+    t_subfree = _cover_frame(pdir, os.path.join(pdir, "final_veo.mp4"), 4.0)[1]
+    assert t_subfree > 3.2, f"cover frame must avoid burned subtitle interval too: got {t_subfree}"
+    os.remove(os.path.join(pdir, "sub_intervals.json"))
     assert _cover_frame(_with_json(pdir, "cover.json", {"t": 3.1}),
                         os.path.join(pdir, "final_veo.mp4"), 4.0)[1] == 3.1, \
         "cover.json must override the automatic frame"
@@ -545,6 +575,9 @@ def _selfcheck():
         src2, _ = _cover_frame(_with_json(pdir, "cover.json", {"clip": 9, "t": 3.0}),
                                os.path.join(pdir, "final_veo.mp4"), 4.0)
         assert os.path.basename(src2) == "final_veo.mp4", src2
+        # Edge case: out-of-grid explicit cover.json y clamps cleanly inside the 1:1 grid square
+        _with_json(pdir, "cover.json", {"t": 2.0, "y": 9999})
+        assert cover(pdir) == os.path.join(pdir, "cover.png")
     finally:
         globals()["_CLIPS_ROOT"] = _old_cr
         assert _CR == _old_cr

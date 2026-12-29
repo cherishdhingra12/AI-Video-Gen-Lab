@@ -134,6 +134,18 @@ CREATE TABLE IF NOT EXISTS candidate_lessons (
   created  REAL NOT NULL,
   updated  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS social_schedules (
+  id INTEGER PRIMARY KEY,
+  project    TEXT NOT NULL,
+  platform   TEXT NOT NULL,                  -- 'youtube' | 'meta'
+  publish_at TEXT NOT NULL,                  -- 'YYYY-MM-DD HH:MM' local IST
+  targets    TEXT NOT NULL DEFAULT '',       -- e.g. 'youtube' or 'instagram,facebook'
+  status     TEXT NOT NULL DEFAULT 'queued', -- queued | uploading | scheduled | failed
+  post_url   TEXT,
+  last_error TEXT,
+  updated    REAL NOT NULL,
+  UNIQUE(project, platform)
+);
 CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS ix_lessons_site ON lessons(site, account);
 CREATE INDEX IF NOT EXISTS ix_brainlog_session ON brain_log(session, processed);
@@ -641,6 +653,52 @@ class State:
         self._sync_identities()
         return self.db.execute(
             "SELECT reel, fp FROM reel_identity WHERE reel!=?", (reel,)).fetchall()
+
+    # ---- social publishing schedules ----
+    def add_social_schedule(self, project: str, platform: str, publish_at: str,
+                            targets: str = "") -> int:
+        now = time.time()
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO social_schedules(project,platform,publish_at,targets,status,updated) "
+            "VALUES(?,?,?,?, 'queued', ?)",
+            (project, platform, publish_at, targets, now),
+        )
+        if cur.rowcount:
+            self.db.commit()
+            return cur.lastrowid
+        row = self.db.execute(
+            "SELECT id, status FROM social_schedules WHERE project=? AND platform=?",
+            (project, platform),
+        ).fetchone()
+        if row and row["status"] != "scheduled":
+            self.db.execute(
+                "UPDATE social_schedules SET publish_at=?, targets=?, status='queued', "
+                "last_error=NULL, updated=? WHERE id=?",
+                (publish_at, targets, now, row["id"]),
+            )
+            self.db.commit()
+        return row["id"]
+
+    def set_social_status(self, sched_id: int, status: str, post_url: str = None,
+                          error: str = None):
+        self.db.execute(
+            "UPDATE social_schedules SET status=?, post_url=COALESCE(?, post_url), "
+            "last_error=?, updated=? WHERE id=?",
+            (status, post_url, error, time.time(), sched_id),
+        )
+        self.db.commit()
+
+    def social_schedules(self, project: str = None, status: str = None) -> list:
+        q = "SELECT * FROM social_schedules WHERE 1=1"
+        args = []
+        if project:
+            q += " AND project=?"
+            args.append(project)
+        if status:
+            q += " AND status=?"
+            args.append(status)
+        q += " ORDER BY publish_at, id"
+        return self.db.execute(q, args).fetchall()
 
     def _sync_identities(self):
         """Backfill `reel_identity` from projects/*/identity.json, once per process.

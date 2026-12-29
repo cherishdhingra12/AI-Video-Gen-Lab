@@ -49,6 +49,8 @@ else
 fi
 
 run "state (jobs/resume/credits/lessons/qc-verdicts)" "$PY" automation/state.py --selfcheck
+run "flow_worker (tab nav, stale error delta, clip0 gate)" "$PY" automation/flow_worker.py --selfcheck
+run "social_scheduler (sign-off gate, slot planner, ledger)" "$PY" automation/social_scheduler.py --selfcheck
 run "learn (backoff + scheduler routing)"             "$PY" automation/learn.py --selfcheck
 run "login (credit seeding + unclear reads)"          "$PY" automation/login.py --selfcheck
 run "agents (style-anchored clip prompts)"            "$PY" agents.py --selfcheck

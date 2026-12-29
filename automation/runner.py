@@ -1076,8 +1076,9 @@ if __name__ == "__main__":
         _row = pkt.db.execute("SELECT remaining, resets_at, source FROM credits "
                              "WHERE site='googlevids' AND account='p1'").fetchone()
         assert _row["remaining"] == 0 and _row["source"] == "observed", dict(_row)
-        assert _row["resets_at"] > time.time() + 3 * 24 * 3600, \
-            (f"the site's OWN monthly words must reach the ledger as a real future date, "
+        _lt = time.localtime(_row["resets_at"])
+        assert _row["resets_at"] > time.time() and (_lt.tm_mday, _lt.tm_hour, _lt.tm_min) == (1, 0, 0), \
+            (f"the site's OWN monthly words must reach the ledger as next-1st midnight, "
              f"got {dict(_row)} — the daily default woke a day early twice on 2026-10-24")
         # (c) once refused, the account is PROVEN dry — never probed again this period
         assert pkt.unproven_dry("googlevids") == [], dict(_row)
@@ -1168,6 +1169,9 @@ if __name__ == "__main__":
         row = st.db.execute("SELECT remaining, source FROM credits WHERE site='kling'").fetchone()
         assert row["remaining"] == 22 and row["source"] == "observed", \
             f"unknown read keeps the last number and only spends: {dict(row)}"
+        # Ensure 4 assembled clips (>10s after 3.2s silent-beat cap + 1.0833x speed) so [pacing] passes genuinely
+        st.add_job("selftest", 10, "a fourth blue clip")
+        assert runner.process_job(st, br, st.next_queued(), headless=True) == "done"
 
         # the craft gate makes LIVE vision calls, but this self-check promises no network — stub
         # the gateway and the style pre-flight, then prove the pass ASSEMBLES a finished reel

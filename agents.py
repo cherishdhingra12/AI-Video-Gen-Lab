@@ -195,7 +195,7 @@ def _retryable(err) -> bool:
     return any(k in str(err) for k in _TRANSIENT)
 
 
-def chat(messages, max_tokens=4000, temperature=0.8, prefer=None, role=None):
+def chat(messages, max_tokens=4000, temperature=0.8, prefer=None, role=None, timeout=None):
     """Try each gateway in order; return (text, "gateway:model") from the first
     that returns non-empty content. Raises if all fail.
 
@@ -230,7 +230,8 @@ def chat(messages, max_tokens=4000, temperature=0.8, prefer=None, role=None):
         routerhealth.clear()             # nothing left to skip: last resort beats giving up
     errors = []
     for name in order:
-        url, key, model, timeout = _GATEWAYS.get(name, (None, None, None, 30))
+        url, key, model, gw_timeout = _GATEWAYS.get(name, (None, None, None, 30))
+        eff_timeout = min(gw_timeout, timeout) if timeout else gw_timeout
         if not url or not key:
             continue
         model = pin_model.get(name) or model
@@ -248,7 +249,7 @@ def chat(messages, max_tokens=4000, temperature=0.8, prefer=None, role=None):
                     url.rstrip("/") + "/chat/completions", data=body,
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as r:
+                with urllib.request.urlopen(req, timeout=eff_timeout) as r:
                     d = json.load(r)
                 content = (d.get("choices") or [{}])[0].get("message", {}).get("content")
                 if content and content.strip():
@@ -262,7 +263,7 @@ def chat(messages, max_tokens=4000, temperature=0.8, prefer=None, role=None):
                     # A timeout means the gateway or its upstream model is unresponsive/stalled.
                     # Fail fast rather than burning multiple full-timeout cycles (e.g. 3x90s = 4.5m),
                     # cool it down briefly, and let the next configured gateway take over immediately.
-                    routerhealth.note_failure(name, f"timeout ({timeout}s)")
+                    routerhealth.note_failure(name, f"timeout ({eff_timeout}s)")
                     break
                 if attempt + 1 < _TRIES and _retryable(e):
                     time.sleep(1.5 * (attempt + 1))
@@ -465,6 +466,7 @@ def critique_script(script: str, idea: str = "", priors=None) -> dict:
         max_tokens=SCRIPT_TOKENS, temperature=0.4,
         prefer=_ORDER[-1] if len(_ORDER) > 1 else None,
         role="judge",
+        timeout=25,
     )
     try:
         out = _extract_json(text)
@@ -851,8 +853,8 @@ def _char_lock(shot: dict) -> str:
         return ""
     who = " ".join(clauses)
     return ("THE SAME PEOPLE IN EVERY CLIP — identical face, age, hair, build, clothing and "
-            "colouring from the first clip to the last, and no accessory, garment, forehead tilak/bindi, jewellery, "
-            "make-up or feature added, removed or redesigned along the way. The characters are "
+            "colouring from the first clip to the last, with zero unrequested facial markings, "
+            "eyewear, jewellery, garments, or features added or altered along the way. The characters are "
             f"exactly these, verbatim: {who}")
 
 
@@ -1620,6 +1622,7 @@ def judge_captions(script: str, caps: dict) -> dict:
         # measured pick for this role leads; `prefer` still decides among the rest.
         prefer=_ORDER[-1] if len(_ORDER) > 1 else None,
         role="judge",
+        timeout=25,
     )
     out = _extract_json(text)
     problems = [str(p).strip() for p in (out.get("problems") or []) if str(p).strip()]
@@ -2274,11 +2277,13 @@ if __name__ == "__main__":
         _rh.clear()
         _tries = {}
         _sent = {}
+        _timeouts = []
         _orig_urlopen = urllib.request.urlopen
         _real_gw = dict(_GATEWAYS)
         try:
             def _fake_open(req, timeout=None):
                 name = "walled" if "walled" in req.full_url else "good"
+                _timeouts.append(timeout)
                 _tries[name] = _tries.get(name, 0) + 1
                 _sent[name] = json.loads((req.data or b"{}").decode()).get("model")
                 if name == "walled":
@@ -2349,9 +2354,15 @@ if __name__ == "__main__":
             assert _rh.cooling("good")[0] == 0, "the route that answered must be healthy"
             _rh.note_failure("good", "429 too many requests")
             _tries.clear()
-            assert chat([{"role": "user", "content": "z"}])[0] == "hi", \
+            _timeouts.clear()
+            _GATEWAYS["good"] = ("http://good", "k", "m", 120)
+            assert chat([{"role": "user", "content": "z"}], timeout=15)[0] == "hi", \
                 "an all-cooling fleet must still be tried — a memory of failure is not a failure"
             assert _tries.get("good", 0) >= 1, "the last resort must actually be attempted"
+            assert _timeouts and _timeouts[-1] == 15, f"caller timeout cap not honored: {_timeouts}"
+            _lock_txt = _char_lock({"world": "DADI (peach saree) and KABIR (navy sweater)"})
+            assert not re.search(r"\b(?:bindi|tilak|glasses)\b", _lock_txt, re.I), \
+                f"_char_lock must not inject negative-primed nouns: {_lock_txt}"
         finally:
             urllib.request.urlopen = _orig_urlopen
             _GATEWAYS.clear(); _GATEWAYS.update(_real_gw)

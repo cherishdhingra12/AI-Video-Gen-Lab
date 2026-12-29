@@ -56,7 +56,8 @@ WM_ROI = (0.72, 0.78)      # x,y fraction: a baked logo lives in the bottom-righ
 WM_MIN_A = 0.12            # peak alpha below this = no mark, leave the clip alone
 WM_MAX_PX = 4000           # a logo is small; a bigger "blob" is scene content, not an overlay
 WM_FLAT = 0.45             # alpha inside the blob must be one flat plate, not an object's shading
-WM_SHAPE = 0.5             # and it must be compact — a logo is a glyph, not a stripe
+WM_SHAPE = 0.5             # and it must be compact — reject tall vertical wall stripes
+WM_MAX_RATIO = 3.5         # horizontal corner wordmarks (e.g. "Veo" ~ 2.5:1)
 
 MUS_VOL = float(os.environ.get("MUS_VOL", "0.30"))
 # Where a bed should sit IN THE MIX (dBFS), not a fixed multiplier: MUS_VOL=0.30 under the fleet's
@@ -577,44 +578,49 @@ def _mark_mask(clips, work):
     # ref < 3 is a background that does not move; a still background cannot tell us alpha, and
     # guessing one there would invent a mark in an empty corner.
     a = np.where(ref < 3.0, 0.0, np.clip(1.0 - rng / np.maximum(ref, 1e-3), 0.0, 0.95))
-    roi = a[y0:, x0:]
-    if roi.size == 0:
-        return None, None
-    py, px = np.unravel_index(np.argmax(roi), roi.shape)
-    peak, cy, cx = float(roi[py, px]), y0 + int(py), x0 + int(px)
-    if peak < WM_MIN_A:
-        return None, None
+    # Strip non-overlay wall edges from roi and inspect up to 3 candidate peaks for the corner mark.
+    work_a = a.copy()
     yy, xx = np.mgrid[0:H, 0:W]
-    # the alpha contour at half its own peak IS the mark's silhouette; the disc drops a stray
-    # speck of noise far from the peak. Dilated by 2px to take the anti-aliased rim with it — a
-    # tight mask leaves the rim behind as a visible ghost outline of the star.
-    m = (a > peak / 2) & ((xx - cx) ** 2 + (yy - cy) ** 2 <= 50 ** 2)
-    m = np.asarray(Image.fromarray(m.astype(np.float32), "F")
-                   .filter(ImageFilter.MaxFilter(5)), np.float32) > 0.5
-    ys, xs = np.where(m)
-    if not len(ys):
-        return None, None
-    # Guards against a bright STATIC thing in the corner being mistaken for an overlay: a logo is
-    # small, compact, and its alpha is one flat plate — scene content is bigger, and either
-    # sprawls into a stripe (testsrc's moving strip reads as alpha 0.95 down one band) or shades.
-    w_, h_ = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
-    r = 0.5 * float(np.std(a[m])) / peak
-    if len(ys) > WM_MAX_PX or r > WM_FLAT or not WM_SHAPE <= w_ / h_ <= 1 / WM_SHAPE:
-        print(f"  bottom-right blob at ({cx},{cy}) is not an overlay "
-              f"({w_}x{h_}px {len(ys)}px alpha {peak:.2f} spread {r:.2f}) — left alone")
-        return None, None
-    # the argmax lands on one noisy pixel of the blob; the mask's own box is what the mark's
-    # position actually is, and it is that box the report and the self-check should name.
-    cx, cy = int(xs.min() + w_ // 2), int(ys.min() + h_ // 2)
-    pgm = os.path.join(work, "wm_mask.pgm")
-    with open(pgm, "wb") as fh:
-        fh.write(b"P5\n%d %d\n255\n" % (W, H))
-        fh.write((m * 255).astype(np.uint8).tobytes())
-    return pgm, {"cx": cx, "cy": cy, "alpha": round(peak, 3), "px": int(len(ys)),
-                 "box": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]}
+    for _attempt in range(3):
+        roi = work_a[y0:, x0:]
+        if roi.size == 0:
+            return None, None
+        py, px = np.unravel_index(np.argmax(roi), roi.shape)
+        peak, cy, cx = float(roi[py, px]), y0 + int(py), x0 + int(px)
+        if peak < WM_MIN_A:
+            return None, None
+        m = (work_a > peak / 2) & ((xx - cx) ** 2 + (yy - cy) ** 2 <= 50 ** 2)
+        m = np.asarray(Image.fromarray(m.astype(np.float32), "F")
+                       .filter(ImageFilter.MaxFilter(5)), np.float32) > 0.5
+        ys, xs = np.where(m)
+        if not len(ys):
+            return None, None
+        w_, h_ = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
+        r = 0.5 * float(np.std(work_a[m])) / peak
+        if len(ys) > WM_MAX_PX or r > WM_FLAT or not WM_SHAPE <= w_ / h_ <= WM_MAX_RATIO:
+            print(f"  bottom-right blob at ({cx},{cy}) is not an overlay "
+                  f"({w_}x{h_}px {len(ys)}px alpha {peak:.2f} spread {r:.2f}) — left alone")
+            work_a[m] = 0.0
+            continue
+        cx, cy = int(xs.min() + w_ // 2), int(ys.min() + h_ // 2)
+        m[:2, :] = m[-2:, :] = m[:, :2] = m[:, -2:] = False
+        pgm = os.path.join(work, "wm_mask.pgm")
+        with open(pgm, "wb") as fh:
+            fh.write(b"P5\n%d %d\n255\n" % (W, H))
+            fh.write((m * 255).astype(np.uint8).tobytes())
+        return pgm, {"cx": cx, "cy": cy, "alpha": round(peak, 3), "px": int(len(ys)),
+                     "box": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]}
+    return None, None
 
 
-def _wm_filter(pgm):
+def _wm_filter(pgm, wm=None):
+    box = (wm or {}).get("box") or []
+    if len(box) == 4 and (box[2] >= W - 8 or box[3] >= H - 8):
+        x0, y0, x1, y1 = box
+        bx0, by0 = max(1, x0 - 4), max(1, y0 - 4)
+        bx1, by1 = min(W - 2, x1 + 4), min(H - 2, y1 + 4)
+        if bx1 > bx0 and by1 > by0:
+            return f"delogo=x={bx0}:y={by0}:w={bx1 - bx0}:h={by1 - by0}"
     # a filter argument list is ':'-separated, so a colon in the path has to be escaped
     return "removelogo=filename=" + pgm.replace("\\", "\\\\").replace(":", "\\:")
 
@@ -839,8 +845,8 @@ def _render_sub_cards(clips, starts, eff, placed, project_dir, font):
         sub_busy = []
         for bs, be, cy0, cy1 in lower_cards:
             if clip_t0 < be and clip_t1 > bs and y_sub < cy1 + 12 and (y_sub + 92) > cy0:
-                above_y = cy0 - 132
-                if above_y >= 700:
+                above_y = cy0 - 210
+                if above_y >= 640:
                     y_sub = min(y_sub, above_y)
                 else:
                     sub_busy.append((bs, be))
@@ -988,7 +994,13 @@ def _place(lines, font, width, src_clip, t0, t1):
     """Write the card into an empty spot over `src_clip` between t0 and t1, and return the PNG.
     Falls back to the top strip when the frames cannot be read at all."""
     h = _card_height(lines, font, width)
-    y = caption.find_empty_band(src_clip, t0, t1, h) if os.path.exists(src_clip) else None
+    y = None
+    if os.path.exists(src_clip):
+        cd = _dur(src_clip)
+        if cd > 0.2:
+            s1 = min(t1, max(0.25, cd - 0.08))
+            s0 = min(t0, max(0.0, s1 - 0.35))
+            y = caption.find_empty_band(src_clip, s0, s1, h)
     if y is None:
         print("    placement fell back to the top strip (frames unreadable)")
         y = 96
@@ -1328,7 +1340,7 @@ def build(project_dir, clips_dir=None, absorb=True):
                     _hits = []
                     for _bxs in _vmod.ocr_boxes(_fr_bytes):
                         for _x, _y, _bw, _bh, _conf, _txt in _bxs:
-                            if (_x >= 600 and _y >= 1180) or _conf < 0.85 or _bw < 24 or _bh < 12:
+                            if (wm_pgm and _x >= 600 and _y >= 1180) or _conf < 0.85 or _bw < 24 or _bh < 12:
                                 continue
                             if _bw <= 260 and _bh <= 80 and re.search(r"[A-Za-zऀ-ॿ]{2,}", _txt):
                                 _hits.append((_x, _y, _bw, _bh, _txt))
@@ -1375,7 +1387,7 @@ def build(project_dir, clips_dir=None, absorb=True):
                 if clip_idx in fb_clips:
                     print(f"  clip {i} ({c_base}): flashback grade '{grade_name}' applied")
         if wm_pgm and i not in ins_map:
-            vf += "," + _wm_filter(wm_pgm)
+            vf += "," + _wm_filter(wm_pgm, wm)
         fc.append(f"[{v_in}:v]{vf}[v{i}]")
         af = "aformat=sample_rates=48000:channel_layouts=stereo"
         if _has_audio(clips[i]):
@@ -1882,6 +1894,36 @@ if __name__ == "__main__":
         assert os.path.exists(ins_mp4) and _dur(ins_mp4) >= 1.8, "HTML insert plate failed to render"
         print(f"OK: 24->26fps zero-judder verified, 8s silent beat capped to {SILENT_BEAT_MAX}s, "
               f"HTML insert rendered ({_dur(ins_mp4):.2f}s)")
+
+        # ---- Edge cases: horizontal corner wordmark beside a taller wall stripe + CTA EOF clamp ---
+        e_dir = os.path.join(d, "edge")
+        os.makedirs(e_dir)
+        e_clip = os.path.join(e_dir, "edge.mp4")
+        veo_box = (xx >= 638) & (xx <= 704) & (yy >= 1245) & (yy <= 1271)   # 67x27 horizontal wordmark (~2.5:1)
+        stripe = (xx >= 580) & (xx <= 591) & (yy >= 1040) & (yy <= 1140)    # narrow vertical door/wall trim (high alpha, w_/h_ < 0.5)
+        enc_e = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo",
+                                  "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", "25",
+                                  "-i", "-", "-crf", "10", "-pix_fmt", "yuv420p", e_clip],
+                                 stdin=subprocess.PIPE)
+        busy_top = np.where((yy < 450) & (((xx // 8 + yy // 8) % 2) == 0), 210.0, 24.0)[..., None]
+        for _t in range(40):
+            base = (255.0 * ((np.arange(W) + _t * 18) % W) / W)[None, :, None]
+            att = np.where(veo_box, 0.50, np.where(stripe, 0.65, 0.0))
+            fr_roi = base * np.ones(3)[None, None, :] * (1 - att[..., None])
+            fr = np.where((yy >= 990)[..., None], fr_roi, busy_top * np.ones(3)[None, None, :])
+            enc_e.stdin.write(np.clip(fr, 0, 255).astype(np.uint8).tobytes())
+        enc_e.stdin.close()
+        enc_e.wait()
+        pgm_e, wm_e = _mark_mask([e_clip], e_dir)
+        assert wm_e and 630 <= wm_e["cx"] <= 712 and 1235 <= wm_e["cy"] <= 1279, \
+            f"horizontal corner wordmark beside vertical stripe was missed: {wm_e}"
+        edge_wm = {"box": [638, 1252, 718, 1279]}
+        wmf = _wm_filter(pgm_e, edge_wm)
+        assert wmf.startswith("delogo="), f"border-adjacent watermark must use delogo (not removelogo): {wmf}"
+        eof_y, _ = _place(["Call elders tonight"], "editorial", W, e_clip, 8.0, 10.0)
+        assert eof_y != 96, f"post-outro EOF clamp fell back to y=96: got {eof_y}"
+        print(f"OK: edge cases passed — horizontal corner wordmark detected at ({wm_e['cx']},{wm_e['cy']}), "
+              f"border filter={wmf}, & EOF card window clamped cleanly (y={eof_y})")
         raise SystemExit(0)
 
     if len(sys.argv) < 2:

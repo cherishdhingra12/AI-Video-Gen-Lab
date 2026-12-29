@@ -636,6 +636,30 @@ class LocalBrain:
             "severity": "block",
             "source": "owner-standing-rule",
         },
+        {
+            "slug": "no-negative-noun-priming",
+            "title": "Describe bare/unadorned faces positively instead of repeating 'no bindi/tilak/glasses' inside prompts",
+            "why": "Repeating negated nouns like 'no bindi/tilak' activated those exact cross-attention tokens in Veo, drawing a red bindi on a 25yo male grandson and a mustache on Dadi. Use positive unadorned phrasing plus flow_worker Ingredient visual anchoring.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "always-test-retest-edgecase-before-pass",
+            "title": "Always test code changes in isolation, retest after fixes, and pass an edge-case scenario before running a live reel",
+            "why": "Bundling 6 uncommitted code changes straight into Option 1 (bahar-ki-batti) caused mid-reel failures on Flow tabs, anchors, CTA EOF placement, and watermark geometry — wasting tokens and render credits.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
+        {
+            "slug": "camera-screen-direction-lock",
+            "title": "Lock left/right character screen positions and fixed wall/switch sides across adjacent shotlist clips",
+            "why": "Swapping Kabir and Dadi between left and right across Clips 0->1 caused xfade double-exposure ghosting and mirrored the wall switchboard between cuts.",
+            "tier": "film",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
     ]
 
     def cycle(self, project: str = None, auto_promote: bool = True) -> dict:
