@@ -304,11 +304,17 @@ def attach_character_ingredients(refs: list) -> int:
     """Attach Flow-native Character assets into the active prompt box (Image or Video Ingredients mode)."""
     attached = 0
     for ref in (refs or []):
+        char_src = ref.get("char_src") if isinstance(ref, dict) else None
         src = ref.get("src") if isinstance(ref, dict) else None
         lbl = ref.get("title") or ref.get("name") if isinstance(ref, dict) else str(ref)
         exec_js('document.querySelector(\'button[aria-label="Add ingredients to the prompt box"]\')?.click()')
         time.sleep(0.6)
-        if _pick_modal_asset(tab_label="Characters", asset_src=src, label=lbl, confirm_text="Add to prompt"):
+        ok = _pick_modal_asset(tab_label="Characters", asset_src=char_src or src, label=lbl, confirm_text="Add to prompt")
+        if not ok and char_src and src and char_src != src:
+            exec_js('document.querySelector(\'button[aria-label="Add ingredients to the prompt box"]\')?.click()')
+            time.sleep(0.6)
+            ok = _pick_modal_asset(tab_label="Characters", asset_src=src, label=lbl, confirm_text="Add to prompt")
+        if ok:
             attached += 1
         time.sleep(0.35)
     return attached
@@ -684,11 +690,17 @@ def register_flow_character(name: str, image_src: str) -> str:
         }}
     }})()''')
     time.sleep(0.4)
+    char_src = ""
+    for _ in range(8):
+        char_src = exec_js("document.querySelector('img[alt=\"Generated character image\"]')?.src || ''")
+        if char_src:
+            break
+        time.sleep(0.4)
     exec_js('Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").trim() === "Done")?.click()')
     time.sleep(1.2)
     exec_js('document.querySelector(\'button[aria-label="All media"]\')?.click()')
     time.sleep(0.5)
-    return name
+    return {"title": name, "char_src": char_src or image_src}
 
 
 def _cast_specs(shot: dict) -> dict:
@@ -702,8 +714,9 @@ def _cast_specs(shot: dict) -> dict:
         name = m.group(1).title()
         desc = m.group(2).strip()
         specs[name] = (
-            f"3-D animated feature character reference sheet portrait of {name} ({desc}), "
-            "plain soft neutral light grey studio background, even lighting, full head and upper-body, no text"
+            f"Pixar-style stylized 3-D CGI animated character turnaround reference sheet of {name} ({desc}), "
+            "smooth stylized sculpted 3-D animated skin with zero real skin pores and zero photographic texture, "
+            "multiple views full head and upper-body on plain soft neutral light grey studio background, even lighting, no text"
         )
     return specs
 
@@ -760,11 +773,14 @@ def ensure_keyframes(project: str, shot: dict, max_rerolls: int = 2) -> dict:
         src = poll_image(before, initial_errors=errs)
         cpath = os.path.join(kf_dir, f"char_{name.lower().replace(' ', '_')}.png")
         download_image_tile(src, cpath)
-        title = register_flow_character(name, src)
-        man["characters"][name] = {"src": src, "title": title, "path": cpath}
+        reg = register_flow_character(name, src)
+        title = reg.get("title") if isinstance(reg, dict) else str(reg)
+        char_src = reg.get("char_src") if isinstance(reg, dict) else src
+        man["characters"][name] = {"src": src, "char_src": char_src, "title": title, "path": cpath}
         _save_manifest(kf_dir, man)
 
-    char_refs = [{"title": v.get("title") or k} for k, v in man["characters"].items()]
+    char_refs = [{"title": v.get("title") or k, "char_src": v.get("char_src") or v.get("src"), "src": v.get("src")}
+                 for k, v in man["characters"].items()]
 
     # Step 2: 0-credit Nano Banana 3 scene start keyframes with Characters attached
     clips = shot.get("clips") or []
