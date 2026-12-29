@@ -5,19 +5,19 @@ frontier video sites through a real browser — sees, acts, learns from walls, a
 resumes across reboots. Replaces v1 (self-hosted Wan on Modal: hazy + costly).
 
 ## How it works
-1. `pipeline.py "idea"` — agents 1–3 (local LLM) write a script, a shot list of standalone
-   per-clip prompts sharing one locked **world** (consistency anchor), and the reel's **art
-   direction**: its `identity.json` (opener, type, quote, structure) and its caption cards.
-   The score is chosen here too, from the reel's own mood. Each clip becomes a row in
-   `state.db`.
-2. `automation/runner.py` — the loop. Picks the best site+account with credit that
-   isn't cooling down, drives one clip (Playwright, human-like), polls (selectors
-   first, vision if unsure), downloads the clip. A wall (captcha/rate-limit) records
-   a lesson and cools that site with escalating backoff — step back, come back later.
-3. When every clip of a project is done → `automation/assemble.py` builds the finished
-   reel at `projects/<slug>/final_veo.mp4`: dissolves, dead air trimmed off each clip's
-   ends, the cards placed in the frame's empty band, the score bed under the clips' own
-   audio — and the encode verified to actually PLAY. Then the craft gate runs on it.
+1. `pipeline.py "idea"` (or `--from-plan` from the LLM orchestrator) builds the script, a shot
+   list sharing one locked **world** (`UPPERCASE_NAME (full visual description...)` per character),
+   `identity.json` / `captions.json`, and the score. Each clip becomes a row in `state.db`.
+2. **Flow Character & Keyframe-Locked Generation (`automation/flow_worker.py`):**
+   - **Step 1 (`0` cr):** Generates `Nano Banana 3` character turnaround sheets and registers them
+     in Flow **`Characters`**.
+   - **Step 2 (`0` cr):** Generates `=s1280` scene start keyframes (`frame_000..frame_00N`) referencing
+     locked `Characters` and verifies them with `qc.check_frames_consistency()` before spending video credits.
+   - **Step 3:** Drives Flow `Video -> Frames -> Start` (`--clip0-only` opener check + per-clip continuity gate).
+   (`automation/runner.py` remains available for Playwright multi-site fallback runs.)
+3. When every clip of a project is done → `automation/assemble.py` builds `projects/<slug>/final_hd.mp4`
+   + `final_veo.mp4`: dissolves, pause-safe ASR trimming & Hinglish subtitles, auto-placed cards, ducked
+   score bed, and corner watermark removal. Then `qc.py` + `vision.compare_continuity` gate the reel.
 
 ## Sources — Google Vids primary, the rest as overflow
 Every clip is queued against **Google Vids** (`pipeline.py` sets `PRIMARY_SITE`). One model

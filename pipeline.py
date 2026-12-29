@@ -251,10 +251,16 @@ def main(st=None):
 
     print(f"  '{shot.get('title')}': {len(prompts)} clips queued  (projects/{slug}/)")
     print(f"  primary source: {target_site} (other sites only as fallback)")
-    print("\nStart the render loop when you're ready (you run it — nothing runs on its own):")
-    print("    python3 automation/runner.py            # headless")
-    print("    python3 automation/runner.py --headed   # watch it drive the browser")
-    print(f"\nThe runner assembles the finished reel itself: projects/{slug}/final_veo.mp4")
+    if target_site == "flow":
+        print("\nRun Flow's 4-step Character/Keyframe-locked workflow when ready:")
+        print(f"    python3 automation/flow_worker.py {slug} --clip0-only   # 0-cr Characters & Keyframes -> Clip 0 gate")
+        print(f"    python3 automation/flow_worker.py {slug}                # Frames-locked Clips 1-N -> assemble -> QC")
+        print(f"\nFinished HD master lands at: projects/{slug}/final_hd.mp4")
+    else:
+        print("\nStart the render loop when you're ready (you run it — nothing runs on its own):")
+        print("    python3 automation/runner.py            # headless")
+        print("    python3 automation/runner.py --headed   # watch it drive the browser")
+        print(f"\nThe runner assembles the finished reel itself: projects/{slug}/final_veo.mp4")
 
 
 if __name__ == "__main__":

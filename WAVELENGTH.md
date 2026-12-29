@@ -53,6 +53,31 @@ is CLOSED and no later reel may join it. `dadaji-ka-kahani` (2026-10-10) shipped
 the generator drifted and its identity was then rewritten to describe the drift — the gate now
 holds exactly that case.*
 
+## 1b. Character & Visual Consistency (4-Step Flow Character -> Keyframe -> Frames Workflow)
+
+Independent Text-to-Video clips drift hair, facial hair, and wardrobe from scene to scene.
+For Google Flow reels (`automation/flow_worker.py`, active by default when `AIVGL_FLOW_KEYFRAMES=1`),
+every reel follows this locked 4-step workflow:
+
+1. **Format cast for automatic extraction + Step 1 (`0`-credit Characters):**
+   In `shotlist.json`, write each recurring character inside `"world"` as
+   `UPPERCASE_NAME (full age, hair, facial hair, eyes, and exact outfit description)` — or include an
+   explicit `"characters": {"Name": "portrait prompt"}` map — so `flow_worker._cast_specs()` extracts
+   every recurring character. `flow_worker.py` generates `0`-credit `Nano Banana 3` character turnaround
+   sheets and registers them inside Flow's native **`Characters`**.
+2. **Step 2 (`0`-credit Scene Start Keyframes):**
+   Using locked Flow `Characters` via `Add ingredients -> Characters`, `flow_worker.py` generates
+   high-res (`=s1280` `720x1280`) `frame_000..frame_00N` keyframes in `Nano Banana 3` (`0` credits)
+   and runs `qc.check_frames_consistency()` before any video credit is spent (re-rolling only drifted frames).
+3. **Step 3 (`Video -> Frames -> Start`):**
+   `flow_worker.py` drives Flow in **`Frames`** mode (attaching `frame_00N` into `Start` with a pre-submit
+   guard), validates `Clip 0` with `--clip0-only` / `_early_look`, and checks every newly rendered clip
+   against `Clip 0` immediately after download.
+4. **Step 4 (Automated Drift QC & Pause-Split Subtitles):**
+   `qc.check_character_consistency()` runs both pixel-measured wardrobe/crown checks (`_wardrobe_hair_drift`)
+   and zoomed head+torso portrait continuity (`vision.compare_continuity`), while `assemble.py` splits
+   subtitle cues across `>= 0.65s` pauses so cues never linger across silent beats.
+
 ## 2. Subject — old age, with a moral
 
 The story is about an elderly person's inner life: dignity, loneliness, memory, a small
