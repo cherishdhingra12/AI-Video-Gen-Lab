@@ -729,8 +729,8 @@ def _phrase_chunks(tokens, max_words=5):
         cur.append(tok)
         w = tok[2].strip()
         gap = (tokens[i + 1][0] - tok[1]) if (i + 1 < len(tokens)) else 9.0
-        punct = w.endswith(("।", "?", "!", ","))
-        if len(cur) >= max_words or (len(cur) >= 2 and (punct or gap >= 0.32)):
+        punct = w.endswith(("।", "?", "!", ",", "..."))
+        if gap >= 0.65 or len(cur) >= max_words or (len(cur) >= 2 and (punct or gap >= 0.32)):
             raw_chunks.append(cur)
             cur = []
     if cur:
