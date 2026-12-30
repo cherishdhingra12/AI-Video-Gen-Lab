@@ -21,6 +21,8 @@ Human-like on purpose (bans come from looking robotic):
 
 import os
 import random
+import re
+import subprocess
 import time
 
 from playwright.sync_api import sync_playwright
@@ -28,19 +30,44 @@ from playwright.sync_api import sync_playwright
 _DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILES = os.path.join(os.path.dirname(_DIR), "profiles")
 
-# a real, current UA so we don't ship Playwright's HeadlessChrome default — kept in
-# sync with the machine's actual Chrome (156.0.8078.48): Google's sign-in wall ("This
-# browser or app may not be secure") fires when the claimed build doesn't match the
-# client-hints fingerprint of the browser really running.
-UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/156.0.8078.48 Safari/537.36")
+# Only needed when running headless (to replace Playwright's `HeadlessChrome/` UA token).
+# Reads the locally installed Chrome version dynamically so UA never lags behind Chrome updates
+# and never triggers Google's "This browser or app may not be secure" client-hints mismatch.
+_CHROME_BINS = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "google-chrome",
+    "chromium",
+)
 
-# strip the obvious "I am automated" signals before any page script runs
+
+def _detect_chrome_ua() -> str:
+    ver = "159.0.8154.113"
+    for cmd in _CHROME_BINS:
+        if cmd.startswith("/") and not os.path.exists(cmd):
+            continue
+        try:
+            out = subprocess.check_output([cmd, "--version"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+            m = re.search(r"(\d+\.\d+\.\d+\.\d+)", out)
+            if m:
+                ver = m.group(1)
+                break
+        except Exception:
+            continue
+    return (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{ver} Safari/537.36"
+    )
+
+
+UA = _detect_chrome_ua()
+
+# strip the obvious "I am automated" signals before any page script runs without clobbering
+# real Chrome's native `window.chrome` or plugins objects.
 _STEALTH = """
 Object.defineProperty(navigator,'webdriver',{get:()=>undefined});
-window.chrome={runtime:{}};
-Object.defineProperty(navigator,'languages',{get:()=>['en-US','en']});
-Object.defineProperty(navigator,'plugins',{get:()=>[1,2,3,4,5]});
+if(!window.chrome){window.chrome={runtime:{}};}
+if(!navigator.languages||navigator.languages.length===0){Object.defineProperty(navigator,'languages',{get:()=>['en-US','en']});}
+if(!navigator.plugins||navigator.plugins.length===0){Object.defineProperty(navigator,'plugins',{get:()=>[1,2,3,4,5]});}
 """
 
 
@@ -65,18 +92,24 @@ class Session:
         # but passes on the user's own Chrome — and the session is then issued to a
         # fingerprint the headless runner can actually reuse. Bundled chromium is the
         # fallback when Chrome isn't installed.
-        launch = dict(user_agent=UA, headless=self.headless,
-                      viewport={"width": 1280, "height": 900},
-                      args=["--disable-blink-features=AutomationControlled",
-                            "--no-first-run", "--no-default-browser-check"],
-                      ignore_default_args=["--enable-automation"])
+        base_launch = dict(
+            headless=self.headless,
+            viewport={"width": 1280, "height": 900},
+            args=["--disable-blink-features=AutomationControlled",
+                  "--no-first-run", "--no-default-browser-check"],
+            ignore_default_args=["--enable-automation"],
+        )
+        # In headed mode, let real Chrome send its own native UA + Sec-CH-UA client hints so
+        # Google never rejects a mismatch; only override UA in headless mode or chromium fallback.
+        chrome_launch = dict(base_launch, user_agent=UA) if self.headless else base_launch
         try:
             self._ctx = self._pw.chromium.launch_persistent_context(self.profile,
                                                                     channel="chrome",
-                                                                    **launch)
+                                                                    **chrome_launch)
         except Exception:
-            self._ctx = self._pw.chromium.launch_persistent_context(self.profile,
-                                                                    **launch)
+            self._ctx = self._pw.chromium.launch_persistent_context(
+                self.profile, **dict(base_launch, user_agent=UA)
+            )
         self._ctx.add_init_script(_STEALTH)
         self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         return self

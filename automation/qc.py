@@ -392,6 +392,7 @@ def check_style_uniform(reel):
         return []
     import vision
     probs = []
+    drift_ev = None
     d = _duration(reel.final)
     if d > 0:
         samples = []
@@ -408,14 +409,25 @@ def check_style_uniform(reel):
             probs.append(Unreviewed("style classification could NOT run (vision gateway "
                                     "unavailable) — confirm by eye the reel stays in ONE art style"))
         elif verdict == "drift":
-            probs.append(f"the reel is not in ONE art style ({ev}) — no photoreal scenes in front "
-                         "of animated ones")
+            drift_ev = ev
         elif verdict == "wrong-medium":
             probs.append(f"{ev} — WAVELENGTH.md §1: every new reel is 3-D animation")
 
     paths = _clip_paths(reel)
+    scan = vision.style_scan_cached(_clip_frames(reel)) if len(paths) >= 2 else None
+    if drift_ev:
+        # When pairwise clip-against-clip scan explicitly ran and confirmed all clips share one look,
+        # treat noisy single-frame 3B tag disagreement (e.g. dim-lamp 3d/photoreal) as human-review
+        # rather than an un-signable block; otherwise keep it blocking.
+        if scan is not None and not scan["flagged"] and not scan["whole_reel"]:
+            probs.append(Unreviewed(
+                f"frame classifier noted {drift_ev} while clip-to-clip scan found uniform style — confirm by eye"
+            ))
+        else:
+            probs.append(f"the reel is not in ONE art style ({drift_ev}) — no photoreal scenes in front "
+                         "of animated ones")
+
     if len(paths) >= 2:
-        scan = vision.style_scan_cached(_clip_frames(reel))
         if scan is None:
             probs.append(Unreviewed("style drift could NOT be reviewed clip-against-clip (vision "
                                     "gateway unavailable) — confirm by eye every scene is one look"))
@@ -486,13 +498,15 @@ def _norm_chroma_dist(a, b):
 
 
 def _face_sig(img, fb):
-    """Extract torso wardrobe RGB and crown-vs-forehead hair signature for one face box."""
+    """Extract garment RGB (upper chest + lower sleeve/waist) and crown-hair signature."""
     fx, fy, fw, fh = fb
     if fw < 36 or fh < 36:
         return None
     torso = _median_rgb(img, (fx - 0.25 * fw, fy + 1.30 * fh, fx + 1.25 * fw, fy + 2.35 * fh))
     if torso is None:
         return None
+    # Over-the-shoulder backpacks/straps/arms often cross the upper chest while sleeve/waist keeps the outfit.
+    lower_torso = _median_rgb(img, (fx - 0.30 * fw, fy + 1.90 * fh, fx + 1.30 * fw, fy + 3.35 * fh))
     forehead = _median_rgb(img, (fx + 0.22 * fw, fy + 0.16 * fh, fx + 0.78 * fw, fy + 0.36 * fh))
     crown = _median_rgb(img, (fx + 0.22 * fw, max(0, fy - 0.24 * fh), fx + 0.78 * fw, max(2, fy + 0.02 * fh)))
     has_hair = None
@@ -503,7 +517,7 @@ def _face_sig(img, fb):
         d_fc = _rgb_dist(forehead, crown)
         has_hair = (fl - cl >= 22.0) and (d_fc >= 26.0)
         bald_like = (abs(fl - cl) <= 10.0) and (d_fc <= 22.0) and (cl >= 110.0)
-    return {"torso": torso, "has_hair": has_hair, "bald_like": bald_like, "box": fb}
+    return {"torso": torso, "lower_torso": lower_torso, "has_hair": has_hair, "bald_like": bald_like, "box": fb}
 
 
 def _wardrobe_hair_drift(frames, boxes=None, skip_pos=None):
@@ -551,13 +565,20 @@ def _wardrobe_hair_drift(frames, boxes=None, skip_pos=None):
         prominent = [s for s in sigs if s["box"][2] * s["box"][3] >= 0.45 * max_area]
         clip_notes = []
         for s in prominent:
-            t = s["torso"]
-            yt = 0.299 * t[0] + 0.587 * t[1] + 0.114 * t[2]
-            best_raw = min(_rgb_dist(t, at) for at in anchor_torsos)
-            best_chr = min(_norm_chroma_dist(t, at) for at in anchor_torsos)
-            best_dy = min(abs(yt - (0.299 * at[0] + 0.587 * at[1] + 0.114 * at[2])) for at in anchor_torsos)
-            if best_raw > 78.0 and (best_chr > 34.0 or best_dy > 65.0):
-                clip_notes.append(f"wardrobe color shifted far outside Clip {anchor_pos} palette (RGB {t})")
+            samples = [c for c in (s["torso"], s.get("lower_torso")) if c is not None]
+            matched_garment = any(
+                min(_rgb_dist(t, at) for at in anchor_torsos) <= 78.0
+                or (
+                    min(_norm_chroma_dist(t, at) for at in anchor_torsos) <= 34.0
+                    and min(
+                        abs((0.299 * t[0] + 0.587 * t[1] + 0.114 * t[2]) - (0.299 * at[0] + 0.587 * at[1] + 0.114 * at[2]))
+                        for at in anchor_torsos
+                    ) <= 65.0
+                )
+                for t in samples
+            )
+            if not matched_garment:
+                clip_notes.append(f"wardrobe color shifted far outside Clip {anchor_pos} palette (RGB {s['torso']})")
                 break
         if all_haired and any(s["bald_like"] and s["box"][2] >= 48 for s in prominent):
             clip_notes.append(f"crown scalp turned bare/bald vs haired cast in Clip {anchor_pos}")

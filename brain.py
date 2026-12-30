@@ -668,6 +668,14 @@ class LocalBrain:
             "severity": "block",
             "source": "owner-standing-rule",
         },
+        {
+            "slug": "youtube-compliance-and-max-tags",
+            "title": "Always schedule YouTube Shorts via social_scheduler Chrome profile with Not made for kids, No 18+, No paid promotion, No AI/altered content, cover.png thumbnail, and <=500-char tags",
+            "why": "Owner standing rule (2026-12-29): built-in webview restricts studio.youtube.com file uploads (causing manual MP4 and thumbnail picking). Always run Playwright Chrome (`python3 automation/social_scheduler.py run`, one-time `login youtube` -> profiles/youtube__a1) so both MP4 and export/cover.png upload automatically, and explicitly set Audience='No, it is not made for kids', Age='No, do not restrict 18+', Paid promotion=No, Altered content(AI)=No, and packed <=500-char tags.",
+            "tier": "process",
+            "severity": "block",
+            "source": "owner-standing-rule",
+        },
     ]
 
     def cycle(self, project: str = None, auto_promote: bool = True) -> dict:

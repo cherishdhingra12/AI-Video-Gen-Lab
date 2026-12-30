@@ -66,7 +66,7 @@ OPTIONAL = (
     "music_raw.mp3", "music_meta.json", "music_bed.json",
 )
 
-COVER_STYLE = dict(size=56, color="#FFF3D6", bg="rgba(18,16,14,0.72)", width=640)
+COVER_STYLE = dict(size=48, color="#FFF3D6", bg="rgba(18,16,14,0.72)", width=660)
 # The Instagram profile grid shows a 1:1 CENTRE CROP of a 9:16 reel. Text outside this band is
 # cropped out of the grid entirely, so the cover's line is confined to it (WAVELENGTH §9).
 GRID = (0.25, 0.75)
@@ -255,8 +255,11 @@ def _fallback(facts):
             "youtube_title_alt": f"{facts.get('title', '')} | Standard Sunrise Foundation",
             "caption": caption.strip(),
             "youtube_description": f"{hook}\n\n{moral}\n\n{addr}".strip(),
-            "tags": f"{facts.get('title', '')}, hinglish emotional story, emotional reels, "
-                    "indian family values, elderly care, ngo india, standard sunrise foundation",
+            "tags": f"{facts.get('title', '')}, hinglish emotional story, Hindi short film, emotional reels, "
+                    "indian family values, elderly care, senior care, ngo india, standard sunrise foundation, "
+                    "Sunrise Animations, 3D animated short, heartwarming story, moral story, grandparents love, "
+                    "family bonding, relatable indian short, emotional shorts, viral shorts, short film india, "
+                    "desi emotional story, must watch shorts",
             "keywords": f"{facts.get('title', '')}, hinglish emotional reel, heartwarming story, "
                         "elder care india, family bonding, relatable indian reels, respect elders",
             "hashtags": "#StandardSunriseFoundation #HinglishReels #EmotionalReels #IndianStories "
@@ -340,8 +343,8 @@ Deliverables in this folder: {', '.join('`%s`' % f for f in present)}.
 
 `cover.png` — a real frame from the reel at {_cover_frame(project_dir, _final(project_dir), facts['seconds'])[1]}s, with the hook line
 placed inside the middle half of the frame: the Instagram profile grid shows a 1:1 centre crop,
-so a line near the top of a 9:16 frame would be cropped away there. (YouTube uses the reel's own
-frames; a 16:9 thumbnail is a different picture and is not what this file is.) To choose a
+so a line near the top of a 9:16 frame would be cropped away there, and YouTube Shorts accepts this
+9:16 PNG directly under Thumbnail -> Upload file (requires channel phone verification). To choose a
 different frame, write `{{"t": <seconds>}}` into `cover.json` and re-run
 `python3 automation/publishing.py projects/{os.path.basename(project_dir)}` — or
 `{{"clip": <n>, "t": <seconds>}}` to take it from a SOURCE clip (`clips/<reel>/clip_<n>.mp4`),

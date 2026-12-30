@@ -36,6 +36,77 @@ import qc                # noqa: E402
 
 PROJECTS_DIR = os.path.join(ROOT, "projects")
 DEFAULT_POST_TIME = "20:00"  # 8:00 PM IST peak window for Indian family/emotional Reels
+YOUTUBE_TAG_MAX_CHARS = 495
+
+YOUTUBE_UPLOAD_DEFAULTS = {
+    "audience": "not_for_kids",          # No, it's not made for kids
+    "age_restriction": "not_18_plus",    # No, don't restrict my video to viewers over 18 only
+    "paid_promotion": False,             # Unchecked: my video doesn't include paid promotion
+    "altered_content": "no",             # Altered / AI content disclosure: No
+}
+
+YOUTUBE_EVERGREEN_TAGS = (
+    "Standard Sunrise Foundation",
+    "Sunrise Animations",
+    "Hindi short film",
+    "Hinglish short",
+    "emotional short video",
+    "3D animated short",
+    "Indian family story",
+    "senior care",
+    "elders love",
+    "heartwarming story",
+    "moral story",
+    "family values",
+    "emotional shorts",
+    "viral shorts",
+    "relatable Indian short",
+    "grandparents love",
+    "short film India",
+    "animated shorts",
+    "desi emotional story",
+    "must watch shorts",
+)
+
+# Exact DOM selectors verified against live YouTube Studio (2026-12-29) so automated Playwright
+# uploads in Chrome attach cover.png and apply every compliance radio without webview prompts.
+YOUTUBE_STUDIO_SELECTORS = {
+    "thumbnail_input": "ytcp-thumbnail-editor input[type='file'], ytcp-thumbnail-uploader input[type='file'], input#file-loader",
+    "thumbnail_button": "ytcp-thumbnail-editor button#select-button[aria-label='Upload file'], button[aria-label='Upload file']",
+    "thumbnail_preview": "ytcp-thumbnail-editor button#preview-button[aria-label='Uploaded thumbnail'], button[aria-label='Uploaded thumbnail']",
+    "not_for_kids": "tp-yt-paper-radio-button[name='VIDEO_MADE_FOR_KIDS_NOT_MFK'], #radioLabel:has-text('not made for kids')",
+    "age_expand": "ytcp-video-metadata-editor-basics button.expand-button:has-text('Age restriction'), button:has-text('Age restriction')",
+    "age_not_18": "tp-yt-paper-radio-button[name='VIDEO_AGE_RESTRICTION_NONE'], tp-yt-paper-radio-button:has-text(\"don't restrict my video to viewers over 18\")",
+    "show_more": "ytcp-button#toggle-button[aria-label='Show advanced settings'], #toggle-button:has-text('Show more')",
+    "paid_no": "tp-yt-paper-radio-button[name='VIDEO_PAID_PRODUCT_PLACEMENT_NO'], tp-yt-paper-radio-button:has-text(\"doesn't include paid promotion\")",
+    "altered_no": "tp-yt-paper-radio-button[name='VIDEO_HAS_ALTERED_CONTENT_NO'], tp-yt-paper-radio-button[aria-label*='No, AI wasn']",
+    "tags_input": "ytcp-chip-bar input#text-input[aria-label='Tags'], #tags-container input#text-input",
+}
+
+
+def _youtube_tag_cost(tag: str, first: bool) -> int:
+    """YouTube counts enclosing quotes on multi-word tags (+2) plus comma delimiters."""
+    return len(tag) + (2 if " " in tag else 0) + (0 if first else 1)
+
+
+def maximize_youtube_tags(raw_tags: str, max_chars: int = YOUTUBE_TAG_MAX_CHARS) -> str:
+    """Pack deduplicated reel-specific tags plus high-intent evergreen Shorts tags up to ~500 chars."""
+    seen = set()
+    chosen = []
+    tlen = 0
+    raw_items = [t.strip() for t in (raw_tags or "").split(",") if t.strip()]
+    for tag in raw_items + list(YOUTUBE_EVERGREEN_TAGS):
+        clean = re.sub(r"\s+", " ", tag).strip().strip(",")
+        key = clean.lower()
+        if not clean or key in seen:
+            continue
+        add_len = _youtube_tag_cost(clean, not chosen)
+        if tlen + add_len > max_chars:
+            continue
+        seen.add(key)
+        chosen.append(clean)
+        tlen += add_len
+    return ", ".join(chosen)
 
 
 def _section(text: str, heading: str) -> str:
@@ -161,15 +232,8 @@ def prepare_package(project_or_dir: str, st: State = None, require_live: bool = 
 
     yt_title = (parsed.get("youtube_title") or slug).strip()[:100]
     yt_desc = (parsed.get("youtube_description") or parsed.get("caption") or "").strip()[:5000]
-    # YouTube Studio tags box caps at 500 characters total.
-    tags_raw = [t.strip() for t in (parsed.get("tags") or "").split(",") if t.strip()]
-    yt_tags_list, tlen = [], 0
-    for tag in tags_raw:
-        add_len = len(tag) + (2 if yt_tags_list else 0)
-        if tlen + add_len > 490:
-            break
-        yt_tags_list.append(tag)
-        tlen += add_len
+    # YouTube Studio tags box caps at 500 characters total; pack reel + evergreen tags cleanly.
+    yt_tags = maximize_youtube_tags(parsed.get("tags") or "")
     meta_caption = _expand_meta_caption(parsed.get("caption") or "", hook_lines, parsed.get("hashtags") or "")
 
     return {
@@ -180,8 +244,8 @@ def prepare_package(project_or_dir: str, st: State = None, require_live: bool = 
         "youtube": {
             "title": yt_title,
             "description": yt_desc,
-            "tags": ", ".join(yt_tags_list),
-            "audience": "not_for_kids",
+            "tags": yt_tags,
+            **YOUTUBE_UPLOAD_DEFAULTS,
         },
         "meta": {
             "caption": meta_caption,
@@ -259,16 +323,54 @@ def _schedule_youtube(pkg: dict, publish_at: str, account: str = "a1", headless:
             s.page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
             desc_box.fill(yt["description"])
 
-            s.page.locator("tp-yt-paper-radio-button[name='VIDEO_MADE_FOR_KIDS_NOT_MFK'], #radioLabel:has-text('not made for kids')").first.click()
-            if yt["tags"]:
+            # Upload vertical 9:16 cover.png via YouTube Studio's hidden ytcp-thumbnail-editor input.
+            if pkg.get("cover_path") and os.path.exists(pkg["cover_path"]):
+                sel = YOUTUBE_STUDIO_SELECTORS
+                thumb_in = s.page.locator(sel["thumbnail_input"]).first
+                if thumb_in.count():
+                    thumb_in.set_input_files(pkg["cover_path"])
+                else:
+                    up_btn = s.page.locator(sel["thumbnail_button"]).first
+                    if up_btn.count() and up_btn.is_visible():
+                        with s.page.expect_file_chooser(timeout=8000) as fc_info:
+                            up_btn.click()
+                        fc_info.value.set_files(pkg["cover_path"])
                 try:
-                    s.page.locator("#toggle-button:has-text('Show more'), button:has-text('Show more')").first.click()
+                    s.page.wait_for_selector(sel["thumbnail_preview"], timeout=10000)
+                except Exception:
+                    if s.page.locator(":text('Unlock more on YouTube')").count():
+                        raise RuntimeError("YouTube thumbnail upload requires one-time phone verification on this channel")
+
+            sel = YOUTUBE_STUDIO_SELECTORS
+            s.page.locator(sel["not_for_kids"]).first.click()
+            try:
+                not_18 = s.page.locator(sel["age_not_18"]).first
+                if not not_18.is_visible():
+                    age_toggle = s.page.locator(sel["age_expand"]).first
+                    if age_toggle.count() and age_toggle.is_visible():
+                        age_toggle.click()
+                        time.sleep(0.4)
+                if not_18.count() and not_18.is_visible():
+                    not_18.click()
+            except Exception:
+                pass
+            try:
+                sm = s.page.locator(sel["show_more"]).first
+                if sm.count() and sm.is_visible():
+                    sm.click()
                     time.sleep(0.6)
-                    tag_in = s.page.locator("#tags-container input#text-input, input[placeholder*='Add tag' i]").first
+                paid_no = s.page.locator(sel["paid_no"]).first
+                if paid_no.count() and paid_no.is_visible():
+                    paid_no.click()
+                altered_no = s.page.locator(sel["altered_no"]).first
+                if altered_no.count() and altered_no.is_visible():
+                    altered_no.click()
+                if yt["tags"]:
+                    tag_in = s.page.locator(sel["tags_input"]).first
                     tag_in.fill(yt["tags"])
                     tag_in.press("Enter")
-                except Exception:
-                    pass
+            except Exception:
+                pass
 
             for _ in range(3):
                 nxt = s.page.locator("#next-button").first
@@ -508,9 +610,26 @@ burnt roti, family
         st.record_qc("test-reel", {"ok": True, "block": [], "gate": [], "warn": [], "checklist": []})
         st.record_eye_review("test-reel", reel.fp, "cherish", "ok")
         pkg = prepare_package("test-reel", st=st, require_live=True)
+        assert pkg["cover_path"].endswith("cover.png") and os.path.exists(pkg["cover_path"])
+        # Edge case: verify live Studio selector keys stay intact and thumbnail selector accepts un-attr'd <input>
+        for req_sel in ("thumbnail_input", "thumbnail_preview", "not_for_kids", "age_not_18", "paid_no", "altered_no", "tags_input"):
+            assert req_sel in YOUTUBE_STUDIO_SELECTORS and YOUTUBE_STUDIO_SELECTORS[req_sel]
+        assert "ytcp-thumbnail-editor input[type='file']" in YOUTUBE_STUDIO_SELECTORS["thumbnail_input"]
         assert pkg["meta"]["caption"].startswith("Papa hamesha jali hui roti kyun khaate hain?\n\n"), pkg["meta"]["caption"]
         assert "#BurntRoti #ParentLove #3DAnimation" in pkg["meta"]["caption"], pkg["meta"]["caption"]
-        assert pkg["youtube"]["tags"] == "burnt roti, indian short, family love"
+        assert pkg["youtube"]["audience"] == "not_for_kids"
+        assert pkg["youtube"]["age_restriction"] == "not_18_plus"
+        assert pkg["youtube"]["paid_promotion"] is False
+        assert pkg["youtube"]["altered_content"] == "no"
+        assert pkg["youtube"]["tags"].startswith("burnt roti, indian short, family love")
+        yt_budget = sum(_youtube_tag_cost(t, i == 0) for i, t in enumerate(pkg["youtube"]["tags"].split(", ")))
+        assert 350 <= yt_budget <= YOUTUBE_TAG_MAX_CHARS, yt_budget
+        # Edge case: even empty/huge raw tags stay cleanly deduplicated and <= YOUTUBE_TAG_MAX_CHARS
+        empty_packed = maximize_youtube_tags("")
+        assert 350 <= sum(_youtube_tag_cost(t, i == 0) for i, t in enumerate(empty_packed.split(", "))) <= YOUTUBE_TAG_MAX_CHARS
+        huge_tags = ", ".join(f"custom tag number {i}" for i in range(60))
+        huge_packed = maximize_youtube_tags(huge_tags)
+        assert sum(_youtube_tag_cost(t, i == 0) for i, t in enumerate(huge_packed.split(", "))) <= YOUTUBE_TAG_MAX_CHARS
 
         # 3. Peak-slot planner skips past cutoff and already-booked slots
         s_today = suggest_slots(["r1", "r2"], now=datetime.datetime(2026, 12, 28, 15, 0))
@@ -583,11 +702,28 @@ def main():
         for item in res:
             print(f"  {item['project']} [{item['platform']}]: {item['status']} {item.get('url') or item.get('error') or ''}")
     elif args.cmd == "login":
+        import select
         from browser import Session
         url = "https://studio.youtube.com" if args.platform == "youtube" else "https://business.facebook.com/latest/home"
         with Session(args.platform, args.account, headless=False) as s:
             s.goto(url)
-            input(f"Sign in to {args.platform} in the Chrome window, then press Enter to save session...")
+            print(f"Sign in to {args.platform} in Chrome, then close the window (or press Enter) to save session...", flush=True)
+            stdin_open = bool(sys.stdin and not sys.stdin.closed)
+            while not s.closed():
+                try:
+                    if stdin_open:
+                        r, _, _ = select.select([sys.stdin], [], [], 1.0)
+                        if r:
+                            line = sys.stdin.readline()
+                            if line:
+                                break
+                            stdin_open = False  # pipe closed (/dev/null); wait for Chrome window close
+                    else:
+                        time.sleep(1.0)
+                except Exception:
+                    stdin_open = False
+                    time.sleep(1.0)
+        print(f"  saved {args.platform}/{args.account} profile to profiles/{args.platform}__{args.account}", flush=True)
     elif args.cmd == "mark":
         st = State()
         tgt = "youtube" if args.platform == "youtube" else "instagram,facebook"
