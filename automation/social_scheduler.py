@@ -163,7 +163,14 @@ def _expand_meta_caption(caption: str, hook_lines: list, hashtags: str) -> str:
         first = lines[0]
         parts = cap.splitlines()
         if parts and parts[0].strip() == first and not first.endswith(("?", "!", ".")):
-            cap = "\n".join([full_hook] + parts[1:]).strip()
+            rest = parts[1:]
+            # publishing.sheet often emits line 1 + blank line + line 2; avoid duplicating line 2.
+            idx = 0
+            while idx < len(rest) and not rest[idx].strip():
+                idx += 1
+            if idx < len(rest) and rest[idx].strip() == lines[1]:
+                rest = rest[idx + 1:]
+            cap = "\n".join([full_hook] + ([""] + rest if rest and rest[0].strip() else rest)).strip()
     if hashtags:
         existing = {w.rstrip(",").lower() for w in cap.split() if w.startswith("#")}
         add = [h.rstrip(",") for h in hashtags.split() if h.startswith("#") and h.rstrip(",").lower() not in existing]
@@ -378,16 +385,30 @@ def _schedule_youtube(pkg: dict, publish_at: str, account: str = "a1", headless:
                     nxt.click()
                     time.sleep(1.0)
 
-            s.page.locator("tp-yt-paper-radio-button[name='SCHEDULE'], #schedule-radio-button").first.click()
+            sched_radio = s.page.locator("tp-yt-paper-radio-button[name='SCHEDULE'], #schedule-radio-button").first
+            if sched_radio.count() and sched_radio.is_visible():
+                sched_radio.click()
+            else:
+                exp = s.page.locator("#second-container-expand-button").first
+                if exp.count() and exp.is_visible():
+                    exp.click()
             time.sleep(0.8)
-            dp = s.page.locator("#datepicker-trigger input, input[aria-label*='Date' i]").first
-            dp.click()
-            s.page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
-            dp.fill(date_label)
-            dp.press("Enter")
+            dp_trig = s.page.locator("#second-container ytcp-dropdown-trigger").first
+            if dp_trig.count() and dp_trig.is_visible():
+                dp_trig.click()
+                time.sleep(0.8)
+                dp = s.page.locator("ytcp-date-picker input, tp-yt-paper-dialog input").first
+                dp.fill(date_label, force=True)
+                dp.press("Enter")
+            else:
+                dp = s.page.locator("#datepicker-trigger input, input[aria-label*='Date' i]").first
+                dp.click()
+                s.page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
+                dp.fill(date_label)
+                dp.press("Enter")
             time.sleep(0.4)
 
-            tp = s.page.locator("#time-of-day-trigger input, input[aria-label*='Time' i]").first
+            tp = s.page.locator("#second-container input, #time-of-day-trigger input, input[aria-label*='Time' i]").first
             tp.click()
             s.page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
             tp.fill(time_label)
@@ -432,13 +453,25 @@ def _schedule_meta(pkg: dict, publish_at: str, account: str = "a1", headless: bo
             s.page.locator("button:has-text('Create reel'), [role='button']:has-text('Create reel')").first.click()
             time.sleep(2.0)
 
-            s.page.locator("input[type='file'][accept*='video'], input[type='file']").first.set_input_files(pkg["video_path"])
+            vid_in = s.page.locator("input[type='file'][accept*='video'], input[type='file']").first
+            if vid_in.count():
+                vid_in.set_input_files(pkg["video_path"])
+            else:
+                with s.page.expect_file_chooser(timeout=10000) as fc_info:
+                    s.page.locator("button:has-text('Add video'), [role='button']:has-text('Add video')").first.click()
+                fc_info.value.set_files(pkg["video_path"])
             time.sleep(2.5)
             # Upload custom cover if thumbnail upload is present.
             try:
                 img_in = s.page.locator("input[type='file'][accept*='image']").first
                 if img_in.count():
                     img_in.set_input_files(pkg["cover_path"])
+                else:
+                    up_img = s.page.locator("button:has-text('Upload image'), [role='button']:has-text('Upload image')").first
+                    if up_img.count() and up_img.is_visible():
+                        with s.page.expect_file_chooser(timeout=8000) as fc_img:
+                            up_img.click()
+                        fc_img.value.set_files(pkg["cover_path"])
             except Exception:
                 pass
 
@@ -446,41 +479,63 @@ def _schedule_meta(pkg: dict, publish_at: str, account: str = "a1", headless: bo
             cap_box.click()
             cap_box.fill(pkg["meta"]["caption"])
 
-            # Wait up to 90s for video upload/processing to finish before advancing.
+            # Wait up to 90s for video upload/processing to finish before advancing (footer Next is .last).
             deadline = time.time() + 90
             while time.time() < deadline:
                 txt = s.page.locator("body").inner_text()
-                if "100%" in txt or "Ready" in txt or s.page.locator("button:has-text('Next'):not([disabled])").count():
+                nxt_btn = s.page.locator("button:has-text('Next'), [role='button']:has-text('Next')").last
+                if ("100%" in txt or "Ready" in txt) and nxt_btn.count() and not nxt_btn.is_disabled():
                     break
                 time.sleep(2.0)
 
-            for _ in range(2):
-                nxt = s.page.locator("button:has-text('Next')").first
-                if nxt.is_visible():
-                    nxt.click()
-                    time.sleep(1.5)
-
-            s.page.locator("button:has-text('Schedule'), [role='radio']:has-text('Schedule')").first.click()
-            time.sleep(1.0)
-            # Fill date/time inputs where Meta presents them cleanly; UI variants vary by locale.
             try:
-                d_in = s.page.locator("input[placeholder*='dd/mm' i], input[placeholder*='mm/dd' i], input[aria-label*='date' i]").first
-                if d_in.is_visible():
-                    d_in.fill(date_str)
-                hr_in = s.page.locator("input[aria-label*='hour' i]").first
-                if hr_in.is_visible():
-                    hr_in.fill(hour_12)
-                mn_in = s.page.locator("input[aria-label*='minute' i]").first
-                if mn_in.is_visible():
-                    mn_in.fill(minute_s)
-                ap_in = s.page.locator("input[aria-label*='meridiem' i], input[aria-label*='AM' i]").first
-                if ap_in.is_visible():
-                    ap_in.fill(ampm)
+                title_in = s.page.locator("input[placeholder*='title' i]").first
+                if title_in.count() and title_in.is_visible() and not title_in.is_disabled():
+                    title_in.fill(pkg["youtube"]["title"].replace("#Shorts", "").strip()[:100])
             except Exception:
                 pass
 
-            s.page.locator("button:has-text('Schedule')").last.click()
-            time.sleep(3.5)
+            for _ in range(2):
+                nxt = s.page.locator("button:has-text('Next'), [role='button']:has-text('Next')").last
+                if nxt.count() and nxt.is_visible() and not nxt.is_disabled():
+                    nxt.click()
+                    time.sleep(2.0)
+
+            s.page.locator("button:has-text('Schedule'), [role='radio']:has-text('Schedule'), [role='button']:has-text('Schedule')").first.click()
+            time.sleep(1.2)
+            # Fill every visible date/time group (Meta renders one for Facebook and one for Instagram).
+            try:
+                sel_all = "Meta+A" if sys.platform == "darwin" else "Control+A"
+                for d_in in s.page.locator("input[placeholder*='dd/mm' i], input[placeholder*='mm/dd' i], input[aria-label*='date' i]").all():
+                    if d_in.is_visible():
+                        d_in.scroll_into_view_if_needed()
+                        d_in.click()
+                        s.page.keyboard.press(sel_all)
+                        d_in.fill(date_str)
+                        d_in.press("Enter")
+                        time.sleep(0.3)
+                        s.page.keyboard.press("Escape")
+                for hr_in in s.page.locator("input[aria-label*='hour' i]").all():
+                    if hr_in.is_visible():
+                        hr_in.scroll_into_view_if_needed()
+                        hr_in.click()
+                        s.page.keyboard.type(hour_12.zfill(2))
+                        time.sleep(0.2)
+                for mn_in in s.page.locator("input[aria-label*='minute' i]").all():
+                    if mn_in.is_visible():
+                        mn_in.click()
+                        s.page.keyboard.type(minute_s.zfill(2))
+                        time.sleep(0.2)
+                for ap_in in s.page.locator("input[aria-label*='meridiem' i], input[aria-label*='AM' i]").all():
+                    if ap_in.is_visible():
+                        ap_in.click()
+                        s.page.keyboard.type(ampm)
+                        time.sleep(0.2)
+            except Exception:
+                pass
+
+            s.page.locator("button:has-text('Schedule'), [role='button']:has-text('Schedule')").last.click()
+            time.sleep(4.0)
             return "https://business.facebook.com/latest/content_calendar/"
         except Exception:
             err_png = os.path.join(pkg["dir"], "social_meta_error.png")
