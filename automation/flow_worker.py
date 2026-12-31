@@ -19,23 +19,40 @@ sys.path.insert(0, ROOT)
 
 from state import State
 
+def _chrome_pids() -> list:
+    res = subprocess.run(["pgrep", "-x", "Google Chrome"], capture_output=True, text=True)
+    return [int(p) for p in res.stdout.split() if p.strip().isdigit()]
+
+
 def exec_js(js_code: str, match_url: str = None) -> str:
-    escaped_js = js_code.replace('\\', '\\\\').replace('"', '\\"')
+    pids = _chrome_pids()
+    if not pids:
+        return ""
     pin = match_url or os.environ.get("FLOW_PROJECT_URL", "project/")
-    apple_script = f'''
-    tell application "Google Chrome"
-        repeat with w in windows
-            repeat with t in tabs of w
-                if (URL of t) contains "{pin}" then
-                    try
-                        return execute t javascript "{escaped_js}"
-                    end try
-                end if
-            end repeat
-        end repeat
-    end tell
+    jxa = f'''
+    const pids = {json.dumps(pids)};
+    const pin = {json.dumps(pin)};
+    const code = {json.dumps(js_code)};
+    let out = "";
+    for (const pid of pids) {{
+        try {{
+            const app = Application(pid);
+            for (const w of app.windows()) {{
+                for (const t of w.tabs()) {{
+                    if ((t.url() || "").includes(pin)) {{
+                        const r = t.execute({{javascript: code}});
+                        out = (r === undefined || r === null) ? "" : String(r);
+                        break;
+                    }}
+                }}
+                if (out) break;
+            }}
+            if (out) break;
+        }} catch (e) {{}}
+    }}
+    out;
     '''
-    res = subprocess.run(['osascript', '-'], input=apple_script, capture_output=True, text=True)
+    res = subprocess.run(['osascript', '-l', 'JavaScript', '-'], input=jxa, capture_output=True, text=True)
     return res.stdout.strip()
 
 def ensure_in_project():
@@ -78,25 +95,37 @@ def dismiss_modals():
 
 def _trusted_submit(match_url: str = None) -> bool:
     """Bring the Flow Chrome window forward and press Return via System Events so Angular treats submit as trusted."""
+    pids = _chrome_pids()
+    if not pids:
+        return False
     pin = match_url or os.environ.get("FLOW_PROJECT_URL", "project/")
-    focus_script = f'''
-    tell application "Google Chrome"
-        repeat with w in windows
-            set ti to 1
-            repeat with t in tabs of w
-                if (URL of t) contains "{pin}" then
-                    set active tab index of w to ti
-                    set index of w to 1
-                    activate
-                    delay 0.3
-                    return "focused"
-                end if
-                set ti to ti + 1
-            end repeat
-        end repeat
-    end tell
+    focus_jxa = f'''
+    const pids = {json.dumps(pids)};
+    const pin = {json.dumps(pin)};
+    let focused = "";
+    for (const pid of pids) {{
+        try {{
+            const app = Application(pid);
+            for (const w of app.windows()) {{
+                const tabs = w.tabs();
+                for (let i = 0; i < tabs.length; i++) {{
+                    if ((tabs[i].url() || "").includes(pin)) {{
+                        w.activeTabIndex = i + 1;
+                        w.index = 1;
+                        app.activate();
+                        delay(0.3);
+                        focused = "focused";
+                        break;
+                    }}
+                }}
+                if (focused) break;
+            }}
+            if (focused) break;
+        }} catch (e) {{}}
+    }}
+    focused;
     '''
-    res = subprocess.run(["osascript", "-"], input=focus_script, capture_output=True, text=True)
+    res = subprocess.run(["osascript", "-l", "JavaScript", "-"], input=focus_jxa, capture_output=True, text=True)
     if "focused" not in (res.stdout or ""):
         return False
     exec_js('''(function(){
